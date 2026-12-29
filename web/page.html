@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>AI 관제실</title>
+<meta name="claude:search" content="Claude, Muse, Gemini를 한 화면에서 쓰는 개인 관제 앱. 같은 질문을 여러 AI에게 동시에 묻고 답을 비교하거나 하나로 정리한다. 프로젝트를 맡기면 AI별로 일을 나눠 진행하고, 캘린더 일정, 메일 초안, SNS 글, 개발 작업은 사용자가 승인한 뒤에만 실행한다.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;600;700&display=swap">
+<style>
+/*STYLE*/
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#chat">
+    <svg viewBox="0 0 32 24" width="32" height="24" aria-hidden="true"><path class="l1" d="M2 4h9c6 0 6 8 13 8"/><path class="l2" d="M2 12h22"/><path class="l3" d="M2 20h9c6 0 6-8 13-8"/><circle cx="26" cy="12" r="4.5"/></svg>
+    <span>AI 관제실</span>
+  </a>
+  <nav id="tabs" aria-label="화면">
+    <a href="#chat">대화</a>
+    <a href="#projects">프로젝트</a>
+    <a href="#mine">내 차례<b id="count" hidden></b></a>
+    <a href="#links">연결</a>
+  </nav>
+  <span class="platform"><claude-people></claude-people><claude-comment></claude-comment><claude-share></claude-share></span>
+</header>
+<p id="notice" role="status" hidden></p>
+<main id="main" tabindex="-1"><p class="soft">불러오는 중</p></main>
+<dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+<p id="toast" role="status"></p>
+<script>
+/*SCRIPT*/
+</script>
+</body>
+</html>

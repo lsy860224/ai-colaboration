@@ -1,6 +1,14 @@
 # Duet Hub
 
-의뢰 하나를 여러 AI에게 나눠 맡기고, 결과를 맞대어 보고, 승인한 것만 밖으로 내보내는 앱입니다. 내 컴퓨터에서 돌고 브라우저로 씁니다.
+의뢰 하나를 여러 AI에게 나눠 맡기고, 결과를 맞대어 보고, 승인한 것만 밖으로 내보내는 앱입니다. 두 가지로 쓸 수 있습니다.
+
+| | 웹 앱 'AI 관제실' (`web/`) | Duet Hub (`src/`, `public/`) |
+|---|---|---|
+| 여는 곳 | claude.ai. 휴대폰과 다른 노트북에서도 그대로 | 내 컴퓨터에서 실행 |
+| 연결 | claude.ai 커넥터. 키를 넣지 않음 | Claude Code 로그인과 API 키 |
+| 잘하는 일 | Claude, Muse, Gemini에게 한 번에 묻고 나란히 비교 | 저장소를 직접 고치고 푸시 |
+
+[웹 앱 설명](#웹-앱-ai-관제실)은 아래에 있고, 그 앞까지는 Duet Hub 이야기입니다.
 
 ![Duet Hub 화면. AI마다 노선이 하나씩 있고 모든 노선이 오른쪽 끝의 승인에 닿는다](docs/screen.png)
 
@@ -84,6 +92,26 @@ HOST=0.0.0.0 npm start
 - 예약한 글은 그 시각에 앱이 켜져 있어야 올라갑니다. 30분 넘게 늦으면 올리지 않고 다시 묻습니다.
 - Claude 구독 한도를 씁니다. 저장소를 읽는 할 일 4개짜리 프로젝트 하나가 API 요금으로 치면 5달러쯤이었습니다.
 
+## 웹 앱 AI 관제실
+
+같은 질문을 Claude, Muse, Gemini에게 한 번에 보내고 답을 나란히 봅니다. 하나로 정리하거나 서로 검토시킬 수 있고, 프로젝트로 넘기면 일을 나눠 진행합니다.
+
+| 연결 | 쓰는 커넥터 |
+|---|---|
+| Claude | 없음. 로그인한 계정의 한도를 씀 |
+| Muse, Gemini, 그 밖의 모델 | Vercel. AI Gateway 크레딧에서 요금이 나감 |
+| 일정, 메일 초안, 문서 | Google Calendar, Gmail, Notion |
+
+- 일정, 메일 초안, SNS 글, 개발 작업은 '내 차례'에 모이고, 누른 것만 나갑니다. Threads는 글이 채워진 작성 창을 엽니다.
+- Muse나 Gemini가 연결되지 않으면 그렇다고 보입니다. Claude가 대신 쓰는 것은 직접 골랐을 때뿐입니다.
+- 저장소를 고치는 일은 지시가 채워진 Claude Code 화면으로 넘깁니다.
+
+```sh
+node web/build.mjs   # web/dist/index.html 한 장으로 합침
+```
+
+이 파일을 claude.ai 아티팩트로 올리고 `sample`, `mcp`(위 커넥터), `db`, `user`, `assets`, `downloads`를 선언하면 됩니다. 팀 ID와 Notion ID는 소스에 넣지 않고 앱의 연결 화면에서 정합니다.
+
 ## 개발
 
 ```sh
@@ -100,5 +128,6 @@ npm test         # 가짜 Claude와 가짜 Threads 서버로 돌며 밖으로 �
 | `src/claude.ts`, `src/chat.ts` | Claude Code와 OpenAI 호환 API 부르기 |
 | `src/connector.ts`, `src/meta.ts`, `src/git.ts` | 캘린더·Gmail·Notion, Threads·Instagram, 푸시 |
 | `public/` | 화면. 빌드 없음 |
+| `web/core.js`, `web/app.js` | 웹 앱의 규칙과 화면. `public/text.js`를 같이 씀 |
 
 `DUET_HOME`으로 저장 위치를, `PORT`로 포트를 바꿀 수 있습니다.
