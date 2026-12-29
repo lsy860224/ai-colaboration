@@ -1,0 +1,17 @@
+{
+  "name": "duet-hub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "여러 AI가 한 프로젝트를 나눠 맡고, 밖으로 나가는 일은 사람이 승인하는 관제 앱",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#14161a" media="(prefers-color-scheme: dark)">
+<title>Duet Hub</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">본문으로 가기</a>
+<header class="top">
+  <a class="brand" href="#/"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 9h11c6 0 5 14 11 14"/><path d="M3 23h7c4 0 5-3 7-7s4-7 8-7"/><circle cx="26.5" cy="16" r="3.5"/></svg>Duet Hub</a>
+  <nav aria-label="주요 화면"><a href="#/" data-nav="home">프로젝트</a><a href="#/connect" data-nav="connect">연결</a></nav>
+</header>
+<p id="offline" class="offline" role="status" hidden>앱과 연결이 끊겼습니다. 다시 연결하는 중입니다.</p>
+<main id="main" tabindex="-1"></main>
+<dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<noscript>자바스크립트를 켜야 쓸 수 있습니다.</noscript>
+</body>
+</html>
