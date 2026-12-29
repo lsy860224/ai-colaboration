@@ -1,8 +1,9 @@
-/** 화면과 실행: claude.ai 아티팩트 안에서 돈다. 서버도 API 키도 없다. */
+/** 화면과 실행: claude.ai 아티팩트 안에서 돈다. 자료는 모두 Notion에 있고, 여기에는 Notion 주소만 저장한다. */
 import { markdown } from '../public/text.js';
 import {
-  roster, TZ, local, nowText, shortDate, KIND, READS, CHANNELS, system, quote, history, planPrompt, readPlan, levels, taskPrompt, reviewPrompt,
-  sumPrompt, crossPrompt, visible, readReply, threadsLength, htmlOf, textOf, linkOf, imageOf, explain, didNotRun,
+  STATE, KINDS, OWNERS, RANKS, FORMATS, GROUPS, SURE, USES, STOPS, idOf, https, rowOf, propsOf, changed, pageOf, basesOf, databaseOf, directives,
+  bodyOf, settle, toBody, escapeText, dayOf, showDay, showTime, showWhen, dueText, byNeed, byDay, asks, marked, markNow, stalled, myTurn, count, basicsText,
+  herePrompt, readResult, codePrompt, codeUrl, startsWith, threadsLength, explain, didNotRun,
 } from './core.js';
 
 /* ========== 도우미 ========== */
@@ -17,952 +18,852 @@ function h(tag, props = {}, ...kids) {
     else if (k in el && !k.startsWith('aria') && !['list', 'form'].includes(k)) el[k] = v;
     else el.setAttribute(k, v === true ? '' : v);
   }
-  el.append(...kids.flat(3).filter((x) => x !== null && x !== undefined && x !== false));
+  el.append(...kids.flat(3).filter((x) => x !== null && x !== undefined && x !== false && x !== 0 && x !== ''));
   return el;
 }
 const btn = (label, onclick, cls = '', props = {}) => h('button', { type: 'button', class: cls, onclick, ...props }, label);
 const link = (label, href, cls = 'button', props = {}) => h('a', { href, class: cls, target: '_blank', rel: 'noopener noreferrer', ...props }, label);
-const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-const clone = (x) => JSON.parse(JSON.stringify(x));
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let toastTimer;
-function toast(text) {
-  const el = $('#toast');
-  el.textContent = text;
+/** undo: 되돌리기 버튼이 할 일 */
+function toast(text, undo) {
+  const el = toastBox;
+  (sheet.open ? sheet : document.body).append(el); // 서랍이 열려 있으면 그 안에 있어야 눌린다
+  el.replaceChildren(h('span', {}, text), ...(undo ? [btn('되돌리기', () => { el.classList.remove('on'); undo(); }, 'plain')] : []));
   el.classList.add('on');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('on'), 4000);
+  toastTimer = setTimeout(() => el.classList.remove('on'), undo ? 9000 : 4500);
 }
 async function copy(text, said = '복사했습니다') {
   try { await navigator.clipboard.writeText(text); toast(said); } catch {
     const box = h('textarea', { value: text, class: 'quiet' });
-    document.body.append(box);
+    (sheet.open ? sheet : document.body).append(box);
     box.select();
     toast(document.execCommand('copy') ? said : '복사하지 못했습니다. 글을 직접 골라 복사해 주세요');
     box.remove();
   }
 }
-/** 두 번 눌러야 하는 버튼. 이 화면에서는 확인 창을 띄울 수 없다. */
-function twice(label, ask, run, cls = 'plain') {
-  const b = btn(label, () => {
-    if (b.dataset.sure) return run();
-    b.dataset.sure = '1';
-    b.textContent = ask;
-    setTimeout(() => { delete b.dataset.sure; b.textContent = label; }, 4000);
-  }, cls);
-  return b;
+/** 글 안의 https 주소는 링크로, 색 코드는 견본과 함께 보인다. */
+function rich(text) {
+  const out = [];
+  let at = 0;
+  for (const m of String(text).matchAll(/(https:\/\/[^\s<>()"']+[^\s<>()"'.,;:!?])|(#[0-9a-f]{6})\b/gi)) {
+    out.push(text.slice(at, m.index));
+    at = m.index + m[0].length;
+    out.push(m[1] ? link(m[1].length > 60 ? `${m[1].slice(0, 57)}…` : m[1], m[1], '') : h('span', { class: 'color' }, h('i', { style: { background: m[2] }, 'aria-hidden': 'true' }), m[2]));
+  }
+  return [...out, text.slice(at)];
 }
+
+/* ========== 상태 ========== */
+const S = {
+  hub: '', hubView: '', hubUrl: '', template: '', home: '', map: {}, projects: [], work: new Map(), posts: new Map(), basics: new Map(),
+  at: 0, loading: false, ready: false, problem: null, errors: new Map(), busy: new Set(), touched: new Map(), guides: null,
+};
+/** 쓰던 글과 고른 것. 새로 열어도 남는다. */
+const ui = { draft: {}, req: {}, fix: {}, kept: {}, edited: {}, project: '', find: '', sure: 'all', done: 8, making: '' };
+const live = new Map();
+const main = $('#main'), sheet = $('#sheet'), toastBox = $('#toast');
+let open = null, view = '';
+
+const memory = {
+  get(key) { try { return JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { return null; } },
+  set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* 저장할 수 없으면 이번에만 쓴다 */ } },
+};
+const uiPart = () => ({ draft: ui.draft, req: ui.req, fix: ui.fix, kept: ui.kept, edited: ui.edited, project: ui.project });
+let keepTimer;
+const keepNow = () => { clearTimeout(keepTimer); memory.set('room2-ui', uiPart()); };
+const keep = () => { clearTimeout(keepTimer); keepTimer = setTimeout(keepNow, 300); };
+const keepRows = () => memory.set('room2-rows', { hub: S.hub, projects: S.projects, work: [...S.work.values()], posts: [...S.posts.values()], at: S.at });
+
+/** 템플릿으로 만든 데이터베이스 이름의 앞부분. 프로젝트 이름으로 바꾼다. */
+const OLD = '[프로젝트]';
+const running = () => S.projects.filter((p) => p.status !== '종료');
+const projectOf = (row) => S.projects.find((p) => p.id === row.project) ?? { id: row.project, title: '', repo: '' };
+const usersOf = (post) => running().filter((p) => S.map[p.id]?.posts === post.box);
+const nameOf = (kind, row) => (kind === 'post' ? usersOf(row).map((p) => p.title).join(', ') : projectOf(row).title);
+const storeOf = (kind) => ({ work: S.work, post: S.posts })[kind];
+const inProject = (kind, row) => !ui.project || (kind === 'post' ? S.map[ui.project]?.posts === row.box : row.project === ui.project);
 
 /* ========== 연결 ========== */
 const waiting = {};
 const use = (name) => (waiting[name] ??= window.claude?.use ? Promise.resolve(window.claude.use(name)).catch(() => null) : Promise.resolve(null));
 
-async function call(server, tool, input, options) {
+async function call(tool, input) {
   const mcp = await use('mcp');
-  try {
-    if (!mcp) throw { code: 'no_mcp' };
-    return await mcp.callTool(server, tool, input, options);
-  } catch (e) { throw { code: e?.code, message: e?.message, retryable: e?.retryable, retryAfterMs: e?.retryAfterMs, server }; }
+  if (!mcp) throw { code: 'no_mcp' };
+  return (await mcp.callTool('Notion', tool, input, { cache: false }))?.payload;
 }
-/** 읽기만 한 번 다시 해 본다. 돈이 들거나 밖으로 나가는 일은 다시 하지 않는다. */
-async function readOnly(server, tool, input) {
-  try { return (await call(server, tool, input)).payload; } catch (e) {
-    if (!e.retryable) throw e;
-    await new Promise((r) => setTimeout(r, e.retryAfterMs ?? 1200 + Math.random() * 800));
-    return (await call(server, tool, input)).payload;
+/** 읽기만 한 번 다시 해 본다. 쓰기는 두 번 들어갈 수 있어 다시 하지 않는다. */
+async function read(tool, input) {
+  try { return await call(tool, input); } catch (e) {
+    if (!e?.retryable) throw e;
+    await wait(e.retryAfterMs ?? 1200 + Math.random() * 800);
+    return call(tool, input);
   }
 }
+const textAt = async (id) => { const p = await read('notion-fetch', { id }); return typeof p === 'string' ? p : String(p?.text ?? ''); };
 
-const GATE = 'Vercel';
-let teams;
-async function team() {
-  if (data.settings.team?.id) return data.settings.team.id;
-  teams ??= readOnly(GATE, 'list_teams', {}).then((p) => (p?.result?.teams ?? p?.teams ?? []).map(({ id, name, slug }) => ({ id, name, slug })));
-  let list;
-  try { list = await teams; } catch (e) { teams = undefined; throw e; }
-  if (!list.length) throw { code: 'input', server: GATE, message: 'Vercel 팀을 찾지 못했습니다' };
-  data.settings.team = list[0];
-  saveSettings();
-  return list[0].id;
-}
-
-/** 역할이 나뉜 대화를 보내기 좋게, 같은 쪽이 이어 말한 것은 합친다. */
-const joined = (turns) => turns.reduce((out, t) => {
-  const last = out.at(-1);
-  if (last?.role === t.role) last.content += `\n\n${t.content}`; else out.push({ ...t });
+/** 저장된 보기로 모두 읽는다. 원본을 바로 조회하는 길은 워크스페이스가 함께 쓰는 한도가 있어, 쓸 보기가 없을 때만 쓴다. */
+async function rowsOf(kind, source, view) {
+  const out = [];
+  let cursor = '';
+  do {
+    const p = await read('notion-query-data-sources', { data: { ...(view ? { mode: 'view', view_url: view, page_size: 100 } : { mode: 'rows', data_source_url: source, limit: 100 }), ...(cursor ? { start_cursor: cursor } : {}) } });
+    out.push(...(p?.results ?? []).map((r) => rowOf(kind, r)).filter((r) => r.id));
+    cursor = p?.has_more && p.next_cursor ? p.next_cursor : '';
+  } while (cursor && out.length < 1000);
   return out;
-}, []);
+}
 
-async function ask(ai, turns, { signal, onText, search, claudeInstead } = {}) {
-  const sys = system(ai);
-  if (ai.via === 'claude' || claudeInstead) {
-    const sample = await use('sample');
-    if (!sample) throw { code: 'no_claude' };
-    const web = search && Boolean((await sample.limits().catch(() => null))?.webSearch);
-    const r = await sample([{ role: 'user', content: sys }, ...turns], { cache: false, signal, onText, ...(web ? { webSearch: true } : {}) });
-    linked('claude', true);
-    return { text: r.text, cut: r.truncated, by: 'Claude', sources: (r.sources ?? []).filter((s) => /^https?:\/\//.test(s.url)).slice(0, 10).map(({ url, title }) => ({ url, title })) };
+/* ---------- 앱이 기억하는 것: Notion 주소뿐 ---------- */
+let db = null, base = '', saving = Promise.resolve();
+function saveSettings() {
+  const body = { v: 2, hub: S.hub, hubView: S.hubView, hubUrl: S.hubUrl, template: S.template, home: S.home, map: JSON.parse(JSON.stringify(S.map)) };
+  memory.set('room2-set', body);
+  if (db) saving = saving.then(() => db.doc(`${base}/settings`).set(body)).catch(() => {});
+}
+function takeSettings(got) {
+  if (!got?.hub || got.v !== 2) return false;
+  Object.assign(S, { hub: got.hub, hubView: got.hubView ?? '', hubUrl: got.hubUrl ?? '', template: got.template ?? '', home: got.home ?? '', map: JSON.parse(JSON.stringify(got.map ?? {})) });
+  return true;
+}
+
+/** 프로젝트 페이지에서 그 프로젝트의 데이터베이스와 보기를 찾는다. 보기에 거르기가 생길 수 있어 하루에 한 번 다시 본다. */
+async function mapOf(p) {
+  let m = S.map[p.id];
+  if (!m?.work || m.raw || m.day !== dayOf() || m.postsUrl !== p.posts) {
+    const bases = basesOf(await textAt(p.url)), find = (word) => bases.find((b) => b.name.includes(word)), work = find('작업 요청함'), basics = find('기본사항');
+    const look = async (url) => (url ? databaseOf(await textAt(url)) : {});
+    const [w, b, c] = await Promise.all([look(work?.url), look(basics?.url), look(p.posts).catch((e) => ({ err: explain(e).msg }))]);
+    m = { work: work?.source ?? '', workView: w.view ?? '', basics: basics?.source ?? '', basicsView: b.view ?? '', basicsUrl: basics?.url ?? '', posts: c.source ?? '', postsView: c.view ?? '', postsUrl: p.posts, raw: bases.some((x) => x.name.startsWith(OLD)), day: c.err ? '' : dayOf() };
+    if (c.err) S.errors.set(`c-${p.id}`, `홍보 작업함을 읽지 못했습니다. ${c.err}`); else S.errors.delete(`c-${p.id}`);
   }
+  if (JSON.stringify(m) !== JSON.stringify(S.map[p.id])) { S.map[p.id] = m; saveSettings(); }
+  return m;
+}
+
+/** 이 뒤로 내가 바꾼 줄은 늦게 온 옛 값으로 덮지 않는다. */
+function put(store, rows, extra, began, old) {
+  for (const r of rows) {
+    const was = old.get(r.id);
+    const mine = was && (S.busy.has(r.id) || (S.touched.get(r.id) ?? 0) > began);
+    store.set(r.id, mine ? was : Object.assign(was ?? {}, r, extra));
+  }
+}
+let going = null;
+const refresh = () => (going ??= pull().finally(() => { going = null; S.loading = false; draw(); }));
+async function pull() {
+  if (!S.hub) return;
+  const began = Date.now(), jobs = new Map();
+  S.loading = true;
+  drawBar();
+  const get = (kind, source, view) => {
+    const key = view || source;
+    if (!jobs.has(key)) { const job = rowsOf(kind, source, view); job.catch(() => {}); jobs.set(key, job); }
+    return jobs.get(key);
+  };
+  const both = (m) => [m?.work ? get('work', m.work, m.workView) : [], m?.posts ? get('post', m.posts, m.postsView) : []];
+  for (const p of running()) both(S.map[p.id]);
   try {
-    const input = { teamId: await team(), model: ai.model, system: sys, messages: joined(turns), maxOutputTokens: 8000 };
-    const r = await call(GATE, 'generate_ai_gateway_text', input, { signal, cache: false });
-    const { text, cut } = textOf(r);
-    if (!text.trim()) throw { code: 'input', server: GATE, message: `${ai.name}이(가) 빈 답을 보냈습니다` };
-    linked(ai.id, true);
-    return { text, cut, by: ai.model, sources: [] };
-  } catch (e) {
-    if (e.code !== 'cancelled') linked(ai.id, false, explain(e, e.server));
-    throw e;
-  }
+    const projects = await rowsOf('project', S.hub, S.hubView);
+    S.projects = projects.sort((a, b) => STATE.indexOf(a.status === '준비' ? '진행중' : a.status) - STATE.indexOf(b.status === '준비' ? '진행중' : b.status) || a.title.localeCompare(b.title));
+    S.problem = null;
+  } catch (e) { S.problem = explain(e); return; }
+  if (ui.project && !running().some((p) => p.id === ui.project)) ui.project = '';
+  const work = new Map(), posts = new Map();
+  await Promise.all(running().map(async (p) => {
+    try {
+      const m = await mapOf(p), [w, c] = await Promise.all(both(m));
+      put(work, w, { project: p.id }, began, S.work);
+      put(posts, c, { box: m.posts }, began, S.posts);
+      if (m.work) S.errors.delete(p.id); else S.errors.set(p.id, "페이지 안에서 '작업 요청함'을 찾지 못했습니다. '새 프로젝트' 템플릿으로 만든 페이지인지 확인해 주세요.");
+    } catch (e) {
+      const why = explain(e);
+      S.errors.set(p.id, why.msg);
+      if (why.gone) { delete S.map[p.id]; saveSettings(); }
+      for (const [id, r] of S.work) if (r.project === p.id) work.set(id, r);
+      for (const [id, r] of S.posts) if (r.box === S.map[p.id]?.posts) posts.set(id, r);
+    }
+  }));
+  for (const [store, next] of [[S.work, work], [S.posts, posts]]) for (const [id, r] of store) if ((S.touched.get(id) ?? 0) > began) next.set(id, r);
+  S.work = work;
+  S.posts = posts;
+  S.at = began;
+  S.ready = true;
+  keepRows();
+  await Promise.all([...S.basics.keys()].map((id) => loadBasics(id, true).catch(() => {})));
 }
-
-/** 마지막으로 확인한 연결 상태. 바뀔 때만 저장한다. */
-function linked(id, ok, why = {}) {
-  const links = (data.settings.links ??= {}), was = links[id];
-  if (was && was.ok === ok && was.fix === (why.fix ?? '')) return;
-  links[id] = { ok, at: Date.now(), fix: why.fix ?? '', msg: why.msg ?? '' };
-  saveSettings();
+async function loadBasics(pid, again) {
+  if (S.basics.has(pid) && !again) return S.basics.get(pid);
+  const p = S.projects.find((x) => x.id === pid);
+  if (!p) return [];
+  const began = Date.now(), m = await mapOf(p), old = new Map((S.basics.get(pid) ?? []).map((r) => [r.id, r])), next = new Map();
+  if (m.basics) put(next, await rowsOf('basic', m.basics, m.basicsView), { project: pid }, began, old);
+  for (const [id, r] of old) if ((S.touched.get(id) ?? 0) > began) next.set(id, r);
+  S.basics.set(pid, [...next.values()]);
   draw();
+  return S.basics.get(pid);
 }
 
-/** 붙이기를 고른 때만 읽는 내 자료 */
-async function mine(kind) {
-  if (kind === 'calendar') {
-    const p = await readOnly('Google Calendar', 'list_events', { startTime: local(new Date()), endTime: local(new Date(Date.now() + 14 * 864e5)), timeZone: TZ, orderBy: 'startTime', pageSize: 60 });
-    const at = (x) => String(x?.dateTime ?? x?.date ?? '').slice(0, 16).replace('T', ' ');
-    const rows = (p?.events ?? p?.items ?? []).map((e) => `- ${at(e.start)} ~ ${at(e.end)} ${e.summary ?? '(제목 없음)'}`);
-    return quote('사용자의 앞으로 2주 일정', rows.join('\n') || '등록된 일정이 없다');
-  }
-  const p = await readOnly('Gmail', 'search_threads', { query: 'in:inbox newer_than:7d', pageSize: 15 });
-  const rows = (p?.threads ?? []).map((t) => t.messages?.at(-1) ?? t).map((m) => `- ${String(m.date ?? '').slice(0, 16)} | ${m.sender ?? ''} | ${m.subject ?? '(제목 없음)'} | ${String(m.snippet ?? '').slice(0, 160)}`);
-  return quote('최근 7일 받은 메일 목록', rows.join('\n') || '받은 메일이 없다');
-}
-
-/* ========== 저장 ========== */
-const data = { settings: {}, turns: new Map(), projects: new Map(), tasks: new Map() };
-const rev = new Map(), writing = new Map(), live = new Map(), watched = new Set();
-let base = '', db = null, loaded = false;
-
-const path = (name, id) => (name === 'settings' ? `${base}/settings` : `${base}/lists/${name}/${id}`);
-function store(where, value) {
-  if (!db) return Promise.resolve();
-  const body = clone(value), now = writing.get(where);
-  if (now) { now.next = body; return now.done; }
-  const job = { next: body };
-  job.done = (async () => {
-    while (job.next) {
-      const x = job.next;
-      job.next = null;
-      try { await db.doc(where).set(x); } catch (e) {
-        if (e?.code !== 'unavailable') throw e;
-        await new Promise((r) => setTimeout(r, 800 + Math.random() * 600));
-        if (!job.next) await db.doc(where).set(x);
+/* ========== 바꾸기 ========== */
+/** 화면에서 본 것과 지금이 같은지 볼 속성 */
+const SEEN = { work: ['status', 'summary', 'link'], post: ['status', 'caption', 'link', 'date'], basic: ['status', 'text'], project: ['status'] };
+const failed = (e, said = '') => {
+  const { msg } = explain(e);
+  toast(didNotRun(e) ? `${said}${msg}` : `${said}${msg} 바뀌었을 수도 있어 다시 읽습니다.`);
+  if (!didNotRun(e)) { S.touched.clear(); refresh(); }
+};
+/**
+ * 한 줄을 바꾼다. 먼저 지금 값을 다시 읽어, 내가 본 것과 다르면 바꾸지 않고 새 내용을 보인다.
+ * 바뀌기 전의 값을 돌려주고, 바꾸지 않았으면 null을 돌려준다.
+ */
+async function change(kind, row, patch, { before, quiet } = {}) {
+  if (S.busy.has(row.id)) return null;
+  S.busy.add(row.id);
+  draw(true);
+  const was = Object.fromEntries(Object.keys(patch).map((k) => [k, row[k]]));
+  try {
+    const { values } = pageOf(await textAt(row.url));
+    if (values) {
+      const now = rowOf(kind, { ...values, url: row.url });
+      if ([...new Set([...SEEN[kind], ...Object.keys(patch)])].some((k) => k in now && JSON.stringify(now[k]) !== JSON.stringify(row[k]))) {
+        Object.assign(row, now);
+        toast('그사이 내용이 바뀌어 있었습니다. 바꾸지 않고 새 내용을 불러왔으니 다시 봐 주세요.');
+        return null;
       }
     }
-  })().finally(() => writing.delete(where));
-  job.done.catch((e) => notice(e?.code === 'quota_exceeded' ? '저장 공간이 가득 찼습니다. 지난 프로젝트를 지워 주세요.' : '저장하지 못했습니다. 새로 열면 지금 내용이 사라질 수 있습니다.'));
-  writing.set(where, job);
-  return job.done;
-}
-function save(name, obj) {
-  if (name !== 'projects') obj.open = opens(obj).length > 0;
-  data[name].set(obj.id, obj);
-  rev.set(obj.id, (rev.get(obj.id) ?? 0) + 1);
-  draw();
-  return store(path(name, obj.id), obj);
-}
-const saveSettings = () => store(path('settings'), data.settings);
-
-/** 저장소가 준 값으로 채우되 객체는 그대로 둔다. 화면의 버튼이 붙잡고 있는 객체가 낡지 않게 한다. */
-function refill(obj, value) {
-  for (const k of Object.keys(obj)) delete obj[k];
-  return Object.assign(obj, clone(value));
-}
-function take(name, snap, canRemove) {
-  for (const c of snap.docChanges()) {
-    const id = c.doc.id;
-    if (writing.has(path(name, id)) || [...live.values()].some((l) => l.owner === id)) continue;
-    if (c.type === 'removed') { if (canRemove) data[name].delete(id); continue; }
-    data[name].set(id, refill(data[name].get(id) ?? {}, c.doc.data()));
-    rev.set(id, (rev.get(id) ?? 0) + 1);
-  }
-  draw();
-}
-const lost = () => notice('저장된 내용과 연결이 끊겼습니다. 화면을 다시 열어 주세요.');
-function watch(pid) {
-  if (!db || watched.has(pid)) return;
-  watched.add(pid);
-  db.collection(`${base}/lists/tasks`).where('project', '==', pid).onSnapshot((s) => take('tasks', s, true), lost);
-}
-function notice(text) {
-  $('#notice').textContent = text;
-  $('#notice').hidden = !text;
-}
-
-/* ========== 실행: 대화 ========== */
-const ais = () => roster(data.settings);
-const aiOf = (id) => ais().find((a) => a.id === id) ?? { id, name: '지운 AI', job: '', role: '', can: [], fill: '#5a606c', gone: true };
-const names = () => Object.fromEntries(ais().map((a) => [a.id, a.name]));
-const failed = (e) => (e?.code === 'cancelled' ? { state: 'stop', err: '멈췄습니다', fix: '' } : (({ msg, fix }) => ({ state: 'fail', err: msg, fix }))(explain(e, e?.server)));
-const show = (key, text) => {
-  const l = live.get(key), el = document.getElementById(`live-${key}`);
-  if (l) l.text = text;
-  if (el) el.replaceChildren(markdown(visible(text)));
-};
-/** 한 번의 호출을 이름표와 함께 돌린다. 화면을 옮겨도 계속된다. */
-async function running(key, owner, work) {
-  if (live.has(key)) return;
-  const ctl = new AbortController();
-  live.set(key, { ctl, owner, text: '' });
-  draw();
-  try { await work(ctl.signal, ({ text }) => show(key, text)); } finally { live.delete(key); rev.set(owner, (rev.get(owner) ?? 0) + 1); draw(); }
-}
-const stop = (key) => live.get(key)?.ctl.abort();
-
-async function answer(turn, id, { claudeInstead = false } = {}) {
-  const ai = aiOf(id), key = `${turn.id}-${id}`;
-  await running(key, turn.id, async (signal, onText) => {
-    turn.answers[id] = { state: 'run', at: Date.now(), tab };
-    save('turns', turn);
-    try {
-      const before = [...data.turns.values()].filter((t) => t.chat === turn.chat && t.at < turn.at).sort((a, b) => a.at - b.at);
-      const extra = await Promise.all((turn.data ?? []).map(mine));
-      const from = turn.from && data.turns.get(turn.from);
-      const content = from ? crossPrompt(from, ai, names()) : [turn.q, ...extra].join('\n\n');
-      const r = await ask(ai, [...history(before, ai, names()), { role: 'user', content }], { signal, onText, claudeInstead, search: turn.search && !extra.length });
-      const got = readReply(r.text, ai.can, `${key}-${newId()}`);
-      turn.answers[id] = { state: 'done', at: Date.now(), by: r.by, cut: r.cut, sources: r.sources, instead: claudeInstead && ai.via !== 'claude', ...got };
-    } catch (e) { turn.answers[id] = { ...failed(e), at: Date.now() }; }
-    await save('turns', turn).catch(() => {});
-  });
-}
-function send(q, ids, options = {}) {
-  const turn = { id: newId(), chat: ui.chat, at: Date.now(), q, ais: ids, answers: {}, data: options.data ?? [], search: Boolean(options.search), ...(options.from ? { from: options.from } : {}) };
-  for (const id of ids) turn.answers[id] = { state: 'run', at: Date.now(), tab };
-  save('turns', turn);
-  for (const id of ids) answer(turn, id);
-  return turn;
-}
-const sum = (turn) => running(`${turn.id}-sum`, turn.id, async (signal, onText) => {
-  turn.sum = { state: 'run', at: Date.now(), tab };
-  save('turns', turn);
-  try {
-    const sample = await use('sample');
-    if (!sample) throw { code: 'no_claude' };
-    const r = await sample(sumPrompt(turn, names()), { cache: false, signal, onText });
-    turn.sum = { state: 'done', text: r.text.trim() };
-  } catch (e) { turn.sum = failed(e); }
-  await save('turns', turn).catch(() => {});
-});
-
-/* ========== 실행: 프로젝트 ========== */
-const tasksOf = (pid) => [...data.tasks.values()].filter((t) => t.project === pid).sort((a, b) => a.order - b.order);
-const LATE = 6 * 60e3;
-/** 저장된 상태와 지금 이 화면에서 정말 도는지를 함께 본다. */
-function stateOf(x, key) {
-  if (x.state !== 'run' || live.has(key)) return x.state;
-  return Date.now() - (x.at ?? 0) > LATE || x.tab === tab ? 'lost' : 'away';
-}
-/** 새로고침한 화면은 같은 화면으로 본다. */
-const tab = (() => { try { return (sessionStorage.tab ??= newId()); } catch { return newId(); } })();
-
-async function plan(goal, ids) {
-  const p = { id: newId(), at: Date.now(), goal, ais: ids, title: goal.split('\n')[0].slice(0, 40), state: 'planning', tab };
-  save('projects', p);
-  location.hash = `p-${p.id}`;
-  await makePlan(p);
-}
-const makePlan = (p) => running(p.id, p.id, async (signal) => {
-  Object.assign(p, { state: 'planning', at: Date.now(), tab, err: '' });
-  save('projects', p);
-  try {
-    const sample = await use('sample');
-    if (!sample) throw { code: 'no_claude' };
-    const can = ais().filter((a) => p.ais.includes(a.id));
-    const got = readPlan(await sample.json(planPrompt(p.goal, can), { cache: false, signal }), can);
-    if (!got) throw { code: 'invalid_json' };
-    for (const t of tasksOf(p.id)) drop('tasks', t.id);
-    const key = (id) => `${p.id}-${id.replace(/[^\w-]/g, '')}`;
-    got.tasks.forEach((t, i) => save('tasks', { id: key(t.id), project: p.id, order: i, ai: t.ai, title: t.title, brief: t.brief, after: t.after.map(key), reads: t.reads, state: 'wait' }));
-    Object.assign(p, { title: got.title || p.title, state: 'ready' });
-  } catch (e) { Object.assign(p, { state: 'noplan', err: failed(e).err }); }
-  await save('projects', p).catch(() => {});
-});
-function drop(name, id) {
-  data[name].delete(id);
-  db?.doc(path(name, id)).delete().catch(() => notice('지우지 못했습니다. 다시 해 주세요.'));
-}
-
-function start(p) {
-  p.state = 'run';
-  save('projects', p);
-  pump(p.id);
-}
-/** 시작할 수 있는 일을 모두 시작한다. 일이 끝날 때마다 다시 부른다. */
-function pump(pid) {
-  const p = data.projects.get(pid);
-  if (p?.state !== 'run') return;
-  const tasks = tasksOf(pid), done = new Set(tasks.filter((t) => t.state === 'done').map((t) => t.id));
-  for (const t of tasks) if (t.state === 'wait' && t.after.every((k) => done.has(k))) work(p, t);
-  if (tasks.length && done.size === tasks.length && !live.has(`${pid}-review`)) review(p);
-}
-const work = (p, t, { claudeInstead = false } = {}) => running(t.id, t.id, async (signal, onText) => {
-  const ai = aiOf(t.ai), all = tasksOf(p.id), again = t.again;
-  Object.assign(t, { state: 'run', at: Date.now(), tab, err: '', fix: '' });
-  save('tasks', t);
-  try {
-    const before = t.after.map((k) => all.find((x) => x.id === k)).filter(Boolean);
-    const extra = await Promise.all(t.reads.filter((r) => r !== 'web').map(mine));
-    // 내 일정이나 메일이 섞인 내용은 웹 검색에 쓰지 않는다
-    t.own = extra.length > 0 || before.some((b) => b.own);
-    const search = t.reads.includes('web') && !t.own;
-    const r = await ask(ai, [{ role: 'user', content: taskPrompt(p, t, before, extra, again) }], { signal, onText, search, claudeInstead });
-    const got = readReply(r.text, ai.can, `${t.id}-${newId()}`);
-    const kept = (t.actions ?? []).filter((a) => a.state !== 'open');
-    Object.assign(t, { state: 'done', text: got.text, bad: got.bad, actions: [...kept, ...got.actions], by: r.by, cut: r.cut, sources: r.sources, instead: claudeInstead && ai.via !== 'claude', at: Date.now(), again: null, notion: '' });
-  } catch (e) { Object.assign(t, failed(e), { at: Date.now() }); }
-  await save('tasks', t).catch(() => {});
-}).then(() => pump(p.id));
-
-function retry(t, options) {
-  const p = data.projects.get(t.project);
-  p.state = 'run';
-  save('projects', p);
-  work(p, t, options);
-}
-function redo(t, note) {
-  const p = data.projects.get(t.project);
-  t.again = { text: t.text ?? '', note, sent: (t.actions ?? []).filter((a) => a.state !== 'open' && a.state !== 'skip').map(({ kind, title, subject }) => ({ kind, title: title ?? subject })) };
-  delete p.review;
-  p.state = 'run';
-  save('projects', p);
-  work(p, t);
-}
-const review = (p) => running(`${p.id}-review`, p.id, async (signal) => {
-  p.review = { state: 'run', at: Date.now(), tab };
-  save('projects', p);
-  try {
-    const sample = await use('sample');
-    if (!sample) throw { code: 'no_claude' };
-    const tasks = tasksOf(p.id), ids = new Set(tasks.map((t) => t.id));
-    const r = await sample.json(reviewPrompt(p, tasks.map((t) => ({ ...t, key: t.id })), names()), { cache: false, signal });
-    const words = (x) => (Array.isArray(x) ? x.map(String).filter((s) => s.trim()).slice(0, 5) : []);
-    p.review = { state: 'done', overview: String(r?.overview ?? ''), decisions: words(r?.decisions),
-      fixes: (Array.isArray(r?.fixes) ? r.fixes : []).filter((f) => f && ids.has(f.task) && f.note).slice(0, 6).map((f) => ({ task: f.task, note: String(f.note) })) };
-  } catch (e) { p.review = failed(e); }
-  p.state = 'done';
-  await save('projects', p).catch(() => {});
-});
-
-/* ========== 승인 ========== */
-const opens = (x) => [...(x.actions ?? []), ...Object.values(x.answers ?? {}).flatMap((a) => a.actions ?? [])].filter((a) => ['open', 'sending', 'unknown'].includes(a.state));
-const find = (x, id) => [...(x.actions ?? []), ...Object.values(x.answers ?? {}).flatMap((a) => a.actions ?? [])].find((a) => a.id === id);
-const busy = new Set();
-
-/** 보내기 전에 '보내는 중'을 먼저 저장한다. 결과가 불확실하면 다시 보내지 않고 사람에게 묻는다. */
-async function execute(name, x, a, server, tool, input, done) {
-  if (busy.has(a.id)) return;
-  busy.add(a.id);
-  const was = a.state;
-  // 기다리는 동안 저장소가 새 사본을 줄 수 있어, 쓸 때마다 지금 것을 다시 찾는다
-  const put = (change) => { const now = data[name].get(x.id) ?? x; Object.assign(find(now, a.id) ?? a, change); return save(name, now); };
-  try {
-    if (db) {
-      const there = await db.doc(path(name, x.id)).get().catch(() => null);
-      const other = there?.exists && find(there.data(), a.id);
-      if (other && other.state !== was && other.state !== 'open') { put(clone(other)).catch(() => {}); return toast('다른 화면에서 이미 처리했습니다'); }
-    }
-    try { await put({ state: 'sending', err: '' }); } catch { put({ state: was, err: '기록을 남기지 못해 보내지 않았습니다.' }).catch(() => {}); return; }
-    const r = await call(server, tool, input, { cache: false });
-    put({ state: 'done', url: linkOf(r), said: done }).catch(() => {});
-    toast(done);
+    if (before) await before();
+    await call('notion-update-page', { page_id: row.id, command: 'update_properties', properties: propsOf(kind, patch) });
+    Object.assign(row, patch);
+    S.touched.set(row.id, Date.now());
+    keepRows();
+    return was;
   } catch (e) {
-    put({ state: didNotRun(e) ? 'open' : 'unknown', err: explain(e, server).msg }).catch(() => {});
-  } finally {
-    busy.delete(a.id);
-    draw();
-  }
+    if (quiet) throw e;
+    failed(e);
+    return null;
+  } finally { S.busy.delete(row.id); draw(true); }
 }
-const NOTION = { title: '제목', status: '상태', ready: '검수대기', format: '형식', date: '게시일', caption: '캡션' };
-const RUN = {
-  event: (n, x, a) => execute(n, x, a, 'Google Calendar', 'create_event', { summary: a.title, startTime: `${a.start}:00`, endTime: `${a.end}:00`, timeZone: TZ, ...(a.note ? { description: a.note } : {}) }, '캘린더에 등록했습니다'),
-  mail: (n, x, a) => execute(n, x, a, 'Gmail', 'create_draft', { ...(a.to ? { to: a.to.split(/[,\s]+/).filter((s) => /@/.test(s)) } : {}), subject: a.subject, body: a.body }, 'Gmail 초안으로 저장했습니다'),
-  notion: (n, x, a) => execute(n, x, a, 'Notion', 'notion-create-pages', {
-    parent: { type: 'data_source_id', data_source_id: data.settings.notion },
-    pages: [{
-      properties: { [NOTION.title]: a.title, [NOTION.status]: NOTION.ready, [NOTION.format]: a.channel, [NOTION.caption]: a.text, ...(a.date ? { [`date:${NOTION.date}:start`]: a.date } : {}) },
-      content: [a.text, a.image ? `## 사진\n${a.image}` : ''].filter(Boolean).join('\n\n'),
-    }],
-  }, `Notion에 '${NOTION.ready}'로 올렸습니다`),
-};
-async function picture(name, x, a) {
-  if (busy.has(a.id)) return;
-  busy.add(a.id);
-  draw();
-  const change = { err: '' };
-  try {
-    const r = await call(GATE, 'generate_ai_gateway_image', { teamId: await team(), model: 'meta/muse-image-2.0', prompt: a.image.slice(0, 3900), n: 1, outputFormat: 'jpeg' }, { cache: false });
-    const got = imageOf(r);
-    if (!got) throw { code: 'input', server: GATE, message: '사진이 오지 않았습니다' };
-    const raw = atob(got.data), bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
-    const assets = await use('assets');
-    if (!assets) throw { code: 'input', server: GATE, message: '사진을 저장할 수 없는 화면입니다' };
-    change.img = (await assets.upload(new Blob([bytes], { type: got.mimeType || 'image/jpeg' }))).id;
-  } catch (e) { change.err = e?.server ? explain(e, e.server).msg : '사진을 저장하지 못했습니다.'; }
-  busy.delete(a.id);
-  const now = data[name].get(x.id) ?? x;
-  Object.assign(find(now, a.id) ?? a, change);
-  save(name, now).catch(() => {});
+async function decide(kind, row, patch, said, options) {
+  const was = await change(kind, row, patch, options);
+  if (!was) return false;
+  delete ui.fix[row.id];
+  keep();
+  draw(true);
+  toast(said, () => change(kind, row, was).then((ok) => ok && toast('되돌렸습니다')));
+  return true;
 }
+const insert = (row, content, at = 'end') => call('notion-update-page', { page_id: row.id, command: 'insert_content', content, position: { type: at } });
 
-const WEEK = '일월화수목금토';
-const day = (s) => { const d = new Date(s); return `${d.getMonth() + 1}월 ${d.getDate()}일 (${WEEK[d.getDay()]})`; };
-const span = (a) => (a.start.slice(0, 10) === a.end.slice(0, 10) ? `${day(a.start)} ${a.start.slice(11)}–${a.end.slice(11)}` : `${day(a.start)} ${a.start.slice(11)} – ${day(a.end)} ${a.end.slice(11)}`);
-const codeUrl = (a) => `https://claude.ai/code?${new URLSearchParams({ prompt: a.prompt, ...(data.settings.repo ? { repositories: data.settings.repo } : {}) })}`;
-
-const FIELDS = {
-  event: [['title', '제목'], ['start', '시작', 'datetime-local'], ['end', '끝', 'datetime-local'], ['note', '메모', 'area']],
-  mail: [['to', '받는 사람'], ['subject', '제목'], ['body', '본문', 'area']],
-  post: [['title', '이름'], ['channel', '올릴 곳', 'pick'], ['date', '올릴 날짜', 'date'], ['text', '글', 'area'], ['image', '사진 설명', 'area']],
-  code: [['title', '이름'], ['prompt', '지시', 'area']],
-};
-function editForm(name, x, a) {
-  const inputs = {};
-  const form = h('form', { class: 'stack', onsubmit: (e) => {
-    e.preventDefault();
-    const next = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.value.trim()]));
-    if (a.kind === 'event' && !(next.title && next.start && next.end > next.start)) return toast('제목을 쓰고, 끝을 시작보다 늦게 맞춰 주세요');
-    Object.assign(a, next, { err: '' });
-    ui.edit = '';
-    save(name, x).catch(() => {});
-  } }, FIELDS[a.kind].map(([k, label, type]) => {
-    const el = type === 'area' ? h('textarea', { rows: Math.min(14, 3 + Math.round((a[k] ?? '').length / 45)), value: a[k] ?? '' })
-      : type === 'pick' ? h('select', {}, CHANNELS.map((c) => h('option', { value: c, selected: c === a[k] }, c)))
-      : h('input', { type: type ?? 'text', value: a[k] ?? '' });
-    inputs[k] = el;
-    return h('label', { class: 'field' }, h('span', {}, label), el);
-  }), h('div', { class: 'row' }, h('button', { class: 'primary' }, '고친 내용 저장'), btn('그만두기', () => { ui.edit = ''; touch(x); }, 'plain')));
-  return form;
-}
-const touch = (x) => { rev.set(x.id, (rev.get(x.id) ?? 0) + 1); draw(); };
-
-function card(name, x, a, from) {
-  const box = h('section', { class: `ask ${a.state}`, 'aria-label': KIND[a.kind] });
-  const title = a.kind === 'mail' ? a.subject || '(제목 없음)' : a.title;
-  const head = h('header', {}, h('small', {}, [KIND[a.kind], a.kind === 'post' ? a.channel : '', from].filter(Boolean).join(' · ')), h('h3', {}, title));
-  if (ui.edit === a.id) { box.append(head, editForm(name, x, a)); return box; }
-
-  const long = (text) => (text.length > 420 ? h('details', { class: 'fold' }, h('summary', {}, `${text.slice(0, 90).replace(/\s+/g, ' ')}…`), h('p', { class: 'body' }, text)) : h('p', { class: 'body' }, text));
-  const body = {
-    event: () => [h('p', { class: 'lead' }, span(a)), a.note && h('p', { class: 'body' }, a.note)],
-    mail: () => [h('p', { class: 'soft' }, `받는 사람: ${a.to || '비어 있음'}`), long(a.body)],
-    post: () => [a.date && h('p', { class: 'lead' }, day(`${a.date}T00:00`)), long(a.text),
-      a.img ? h('img', { src: `/_blob/${a.img}`, alt: a.image, loading: 'lazy' }) : a.image && h('p', { class: 'soft' }, `사진: ${a.image}`)],
-    code: () => [long(a.prompt), !data.settings.repo && h('p', { class: 'soft' }, '저장소는 열린 화면에서 고르거나 연결 화면에서 미리 정할 수 있습니다.')],
-  }[a.kind]();
-  box.append(head, h('div', { class: 'post' }, body));
-  if (a.err) box.append(h('p', { class: 'problem' }, a.err));
-
-  const close = (state, said) => () => { Object.assign(a, { state, said, err: '' }); save(name, x).catch(() => {}); };
-  if (a.state === 'done' || a.state === 'skip') {
-    box.append(h('p', { class: a.state === 'done' ? 'good' : 'soft' }, a.said || '끝냈습니다', a.url && /^https:/.test(a.url) ? [' ', link('열어 보기', a.url, '')] : ''));
-    return box;
-  }
-  if (a.state === 'sending' && busy.has(a.id)) { box.append(h('p', { class: 'soft', role: 'status' }, '보내는 중입니다')); return box; }
-  if (a.state === 'sending' || a.state === 'unknown') {
-    box.append(h('p', {}, '실제로 처리됐는지 확인하지 못했습니다. 두 번 보내지 않도록 멈춰 두었으니 직접 확인해 주세요.'),
-      h('div', { class: 'row' }, btn('이미 처리돼 있음', close('done', '직접 확인했습니다')), btn('안 돼 있음', close('open', ''))));
-    return box;
-  }
-
-  const over = a.kind === 'post' && a.channel === 'Threads' ? threadsLength(a.text) - 500 : 0;
-  if (over > 0) box.append(h('p', { class: 'problem' }, `Threads는 500자까지입니다. ${over}자를 줄여 주세요.`));
-  const run = (label, kind) => btn(label, () => RUN[kind](name, x, a), 'mine', { disabled: busy.has(a.id) });
-  const buttons = {
-    event: () => [run('캘린더에 등록', 'event')],
-    mail: () => [run('Gmail 초안으로 저장', 'mail')],
-    post: () => [
-      a.channel === 'Threads' ? over <= 0 && link('Threads에서 올리기', `https://www.threads.com/intent/post?text=${encodeURIComponent(a.text)}`, 'button mine') : btn('글 복사', () => copy(a.text), 'mine'),
-      data.settings.notion && btn('Notion에 올리기', () => RUN.notion(name, x, a), '', { disabled: busy.has(a.id) }),
-      a.image && btn(busy.has(a.id) ? '사진 만드는 중' : a.img ? '사진 다시 만들기' : 'Muse로 사진 만들기', () => picture(name, x, a), '', { disabled: busy.has(a.id) }),
-      btn('올렸어요', close('done', '직접 올렸습니다'))],
-    code: () => [link('Claude Code에서 열기', codeUrl(a), 'button mine'), btn('지시 복사', () => copy(a.prompt)), btn('맡겼어요', close('done', 'Claude Code에 맡겼습니다'))],
-  }[a.kind]();
-  box.append(h('div', { class: 'row' }, buttons, btn('고치기', () => { ui.edit = a.id; touch(x); }, 'plain'), btn('빼기', close('skip', '뺐습니다'), 'plain')));
-  if (a.kind === 'mail') box.append(h('small', {}, '초안만 저장합니다. 보내기는 Gmail에서 직접 합니다.'));
-  return box;
-}
-
-/* ========== 화면 ========== */
-const ui = { chat: newId(), draft: '', goal: '', pick: null, data: [], search: false, edit: '', tab: {}, found: null, models: {}, testing: new Set() };
-const main = $('#main'), sheet = $('#sheet');
-let view = '', slots = {}, queued = false, sheetTask = '';
-
-const route = () => location.hash.slice(1) || 'chat';
-function draw() {
-  if (queued) return;
-  queued = true;
-  requestAnimationFrame(() => { queued = false; paint(); });
-}
-function paint() {
-  const now = route(), pid = now.startsWith('p-') ? now.slice(2) : '';
-  const name = pid ? 'project' : ['chat', 'projects', 'mine', 'links'].includes(now) ? now : 'chat';
-  if (view !== now) {
-    view = now;
-    slots = {};
-    main.className = `view-${name}`;
-    main.replaceChildren();
-    SETUP[name](pid);
-    window.scrollTo(0, 0);
-  }
-  DRAW[name](pid);
-  for (const a of document.querySelectorAll('#tabs a')) {
-    if (a.hash.slice(1) === (pid ? 'projects' : name)) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
-  }
-  const n = asks().reduce((s, g) => s + g.list.length, 0);
-  $('#count').textContent = n;
-  $('#count').hidden = !n;
-  if (sheetTask) drawSheet();
-}
-/** 바뀐 것만 새로 그린다. 글을 쓰고 있는 칸은 건드리지 않는다. */
-function keyed(box, items, build) {
-  const old = new Map([...box.children].map((el) => [el.dataset.key, el]));
-  let at = box.firstElementChild;
-  for (const { key, ver, item } of items) {
-    let el = old.get(key);
-    old.delete(key);
-    const typing = el && el.contains(document.activeElement) && document.activeElement.matches('input, textarea, select');
-    if (!el || (el.dataset.ver !== ver && !typing)) {
-      const fresh = build(item);
-      fresh.dataset.key = key;
-      fresh.dataset.ver = ver;
-      if (el) { if (at === el) at = fresh; el.replaceWith(fresh); }
-      el = fresh;
-    }
-    if (at === el) at = at.nextElementSibling; else box.insertBefore(el, at);
-  }
-  for (const el of old.values()) el.remove();
-}
-const isLive = (owner) => [...live.entries()].filter(([, l]) => l.owner === owner).map(([k]) => k).join();
-const ver = (x) => [rev.get(x.id) ?? 0, isLive(x.id), ui.edit, busy.has(x.id), opens(x).map((a) => busy.has(a.id)), data.settings.repo, data.settings.notion,
-  x.answers ? x.ais.map((id) => stateOf(x.answers[id] ?? {}, `${x.id}-${id}`)) : stateOf(x, x.id)].join('|');
-const slot = (name, el) => { slots[name] = el; return el; };
-
-const paintName = (ai) => ({ style: { '--c': `var(--${ai.custom ? 'other' : ai.id}, ${ai.fill})` } });
-const needsLink = (ai) => ai.via === 'vercel' && data.settings.links?.[ai.id]?.ok === false;
-
-function pickAis(chosen, onchange, only = () => true) {
-  return h('div', { class: 'who', role: 'group', 'aria-label': '맡길 AI' }, ais().filter(only).map((ai) => h('label', paintName(ai),
-    h('input', { type: 'checkbox', checked: chosen.includes(ai.id), onchange: (e) => onchange(ai.id, e.target.checked) }),
-    h('span', {}, h('b', {}, ai.name), h('small', { class: needsLink(ai) ? 'warn' : '' }, needsLink(ai) ? '연결 필요' : ai.job)))));
-}
-const toggle = (list, id, on) => (on ? [...list.filter((x) => x !== id), id] : list.filter((x) => x !== id));
-
-const sourcesOf = (list) => list?.length > 0 && h('details', { class: 'sources' }, h('summary', {}, `출처 ${list.length}곳`), h('ul', {}, list.map((s) => h('li', {}, link(s.title || s.url, s.url, '')))));
-const fixLink = (fix) => (fix === 'auth' || fix === 'pay') && h('a', { class: 'button', href: '#links' }, '연결 방법 보기');
-const doc = (text) => { const el = h('div', { class: 'doc' }); el.append(markdown(text)); return el; };
-
-/* ---------- 대화 ---------- */
-const EXAMPLES = [
-  ['같은 질문을 셋에게', '1인 사업자가 새 서비스를 알리는 첫 달 계획을 세워 줘. 하루에 쓸 수 있는 시간은 1시간이야.'],
-  ['글과 일정까지', '다음 주에 올릴 Threads 글 두 개를 쓰고, 쓸 시간을 캘린더에 잡아 줘.'],
-  ['의견 비교', '유료 구독과 한 번 결제 중 무엇이 나은지, 어떤 조건에서 답이 바뀌는지 알려 줘.'],
-];
-function setupChat() {
-  const box = h('textarea', { id: 'ask', rows: 1, placeholder: '무엇을 물어볼까요?', value: ui.draft, 'aria-label': '질문', oninput: (e) => { ui.draft = e.target.value; grow(e.target); },
-    onkeydown: (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); submit(); } } });
-  const grow = (el) => { el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight + 2, window.innerHeight * .35)}px`; };
-  const submit = () => {
-    const q = ui.draft.trim(), ids = picked();
-    if (!q) return box.focus();
-    if (!ids.length) return toast('물어볼 AI를 하나 이상 고르세요');
-    ui.draft = box.value = '';
-    grow(box);
-    const turn = send(q, ids, { data: [...ui.data], search: ui.search });
-    paint();
-    document.querySelector(`[data-key="${turn.id}"]`)?.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-  };
-  main.append(slot('past', h('section', { class: 'past' })),
-    slot('intro', h('section', { class: 'intro' }, h('h1', {}, '한 번 묻고, 나란히 봅니다'), h('p', {}, '고른 AI가 같은 질문에 각자 답합니다. 답을 서로 검토하게 하거나 하나로 정리할 수 있습니다.'),
-      h('div', { class: 'examples' }, EXAMPLES.map(([t, q]) => btn([h('b', {}, t), h('span', {}, q)], () => { ui.draft = box.value = q; grow(box); box.focus(); }))))),
-    slot('turns', h('div', { class: 'turns' })),
-    h('form', { class: 'composer', onsubmit: (e) => { e.preventDefault(); submit(); } }, h('div', { class: 'picks' }, slot('pick', h('div')), slot('opts', h('div', { class: 'opts' }))),
-      h('div', { class: 'send' }, box, h('button', { class: 'primary' }, '보내기'))));
-  setTimeout(() => grow(box));
-}
-const picked = () => (ui.pick ?? data.settings.pick ?? ['claude', 'muse', 'gemini']).filter((id) => ais().some((a) => a.id === id && a.talk));
-function drawChat() {
-  const all = [...data.turns.values()].sort((a, b) => a.at - b.at), now = all.filter((t) => t.chat === ui.chat);
-  slots.intro.hidden = now.length > 0;
-  keyed(slots.turns, now.map((t) => ({ key: t.id, ver: `${ver(t)}|${ui.tab[t.id] ?? ''}`, item: t })), turnView);
-  once('pick', JSON.stringify([picked(), ais().map((a) => [a.id, needsLink(a)])]), () => pickAis(picked(), (id, on) => {
-    ui.pick = data.settings.pick = toggle(picked(), id, on);
-    saveSettings();
-  }, (a) => a.talk));
-  once('opts', JSON.stringify([ui.data, ui.search]), () => {
-    const opt = (label, on, set) => h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: on, onchange: (e) => { set(e.target.checked); draw(); } }), label);
-    return [opt('내 일정', ui.data.includes('calendar'), (v) => { ui.data = toggle(ui.data, 'calendar', v); if (v) ui.search = false; }),
-      opt('받은 메일', ui.data.includes('mail'), (v) => { ui.data = toggle(ui.data, 'mail', v); if (v) ui.search = false; }),
-      opt('웹 검색', ui.search, (v) => { ui.search = v; if (v) ui.data = []; })];
+const wrote = new Map(); // 본문에 이미 적은 고칠 점. 상태만 못 바꿨을 때 두 번 적지 않는다
+async function sendFix(kind, row) {
+  const text = (ui.fix[row.id] ?? '').trim();
+  if (!text) return toast(asks(row) ? '답을 적어 주세요' : '고칠 점을 적어 주세요');
+  if (kind === 'work') return decide('work', row, { status: '수정요청', fix: text }, asks(row) ? '답을 보냈습니다. 이어서 시작할 방법을 골라 주세요' : '고칠 점을 보냈습니다. 이어서 시작할 방법을 골라 주세요').then((ok) => ok && show({ type: 'work', id: row.id }));
+  return decide('post', row, { status: '수정요청' }, '고칠 점을 본문에 적었습니다. 뮤즈가 다음 확인 때 다시 만듭니다', {
+    before: async () => { if (wrote.get(row.id) !== text) await insert(row, `## 수정 요청 (${showWhen(Date.now())})\n${text.split('\n').map((l) => `- ${escapeText(l.replace(/^[-*]\s+/, ''))}`).join('\n')}`, 'start'); wrote.set(row.id, text); },
   });
-  const chats = new Map();
-  for (const t of all) if (!chats.has(t.chat)) chats.set(t.chat, t);
-  const old = [...chats.values()].filter((t) => t.chat !== ui.chat).reverse();
-  slots.past.hidden = !old.length && !now.length;
-  once('past', JSON.stringify([old.map((t) => t.id), now.length > 0]), () => [
-    old.length > 0 && h('details', {}, h('summary', {}, '지난 대화'), h('ul', {}, old.map((t) => h('li', {}, btn([h('span', {}, t.q.slice(0, 60)), h('small', {}, shortDate(t.at))], () => { ui.chat = t.chat; draw(); window.scrollTo(0, 0); }, 'plain'))))),
-    now.length > 0 && btn('새 대화', () => { ui.chat = newId(); draw(); window.scrollTo(0, 0); })]);
-}
-/** 값이 같으면 그대로 두고, 바뀌면 안을 새로 채운다. */
-function once(name, now, build) {
-  const el = slots[name];
-  if (el.dataset.ver === now) return;
-  const id = document.activeElement?.closest?.('label')?.textContent, inside = el.contains(document.activeElement);
-  el.dataset.ver = now;
-  el.replaceChildren(...[build()].flat(2).filter(Boolean));
-  if (inside && id) [...el.querySelectorAll('label')].find((l) => l.textContent === id)?.querySelector('input')?.focus();
 }
 
-function turnView(t) {
-  const shown = ui.tab[t.id] ?? t.ais.find((id) => t.answers[id]?.state === 'done') ?? t.ais[0];
-  const done = t.ais.filter((id) => t.answers[id]?.state === 'done'), going = t.ais.some((id) => live.has(`${t.id}-${id}`));
-  const extra = [...(t.data ?? []).map((d) => READS[d]), t.search ? READS.web : ''].filter(Boolean);
-  const box = h('article', { class: 'turn' },
-    h('h2', { class: 'q' }, t.q), extra.length > 0 && h('small', {}, `함께 본 것: ${extra.join(', ')}`),
-    t.ais.length > 1 && h('div', { class: 'tabs', role: 'group', 'aria-label': '답을 볼 AI' }, t.ais.map((id) => btn([h('i'), aiOf(id).name], () => { ui.tab[t.id] = id; draw(); }, `st-${stateOf(t.answers[id] ?? {}, `${t.id}-${id}`)}`, { 'aria-pressed': String(id === shown), ...paintName(aiOf(id)) }))),
-    h('div', { class: 'answers', 'data-n': t.ais.length }, t.ais.map((id) => answerView(t, id, id === shown))));
-  if (t.sum) {
-    const key = `${t.id}-sum`, st = stateOf(t.sum, key);
-    box.append(h('section', { class: 'sum' }, h('h3', {}, 'Duet의 정리'),
-      st === 'done' ? doc(t.sum.text) : st === 'run' ? h('div', { class: 'doc', id: `live-${key}` }, live.get(key)?.text ? markdown(live.get(key).text) : h('p', { class: 'soft' }, '답을 맞대어 보는 중')) : h('p', { class: 'problem' }, t.sum.err || '정리하다가 멈췄습니다')));
+/* ---------- 앱 안에서 Claude가 처리 ---------- */
+async function runHere(row, web) {
+  if (live.has(row.id) || S.busy.has(row.id)) return;
+  const p = projectOf(row), was = { status: row.status, summary: row.summary }, ctl = new AbortController();
+  live.set(row.id, { ctl, text: '' });
+  draw(true);
+  let claimed = false;
+  try {
+    const sample = await use('sample');
+    if (!sample) throw { code: 'no_claude' };
+    const [basics, before] = await Promise.all([loadBasics(p.id), was.status === '수정요청' ? textAt(row.url).then((t) => pageOf(t).body) : '']);
+    if (!(await change('work', row, { status: '진행중', summary: markNow() }, { quiet: true }))) return;
+    claimed = true;
+    const search = web && Boolean((await sample.limits?.().catch(() => null))?.webSearch);
+    const r = await sample(herePrompt(row, p, basicsText(basics), before), {
+      cache: false, signal: ctl.signal, ...(search ? { webSearch: true } : {}),
+      onText: ({ text }) => { const l = live.get(row.id), el = document.getElementById(`live-${row.id}`); if (l) l.text = text; if (el) el.replaceChildren(markdown(text)); },
+    });
+    if (!r?.text?.trim()) throw { code: 'empty_completion' };
+    const got = readResult(r.text), from = (r.sources ?? []).filter((s) => https(s.url)).slice(0, 12);
+    if (r.truncated) got.body += '\n\n(답이 길어 뒷부분이 잘렸습니다)';
+    if (from.length) got.body += `\n\n### 찾아본 자료\n${from.map((s) => `- [${String(s.title || s.url).replace(/[[\]]/g, '')}](${s.url})`).join('\n')}`;
+    ui.kept[row.id] = got;
+    keepNow();
+    await saveResult(row);
+  } catch (e) {
+    const stop = e?.code === 'cancelled' || ctl.signal.aborted;
+    const { msg } = explain(e, claimed || ['no_claude', 'not_granted'].includes(e?.code) ? 'Claude' : 'Notion');
+    if (claimed && !ui.kept[row.id]) await change('work', row, was, { quiet: true }).catch(() => {});
+    toast(stop ? '멈췄습니다. 요청은 그대로 있습니다' : ui.kept[row.id] ? '결과는 나왔지만 Notion에 저장하지 못했습니다. 다시 저장을 눌러 주세요' : msg);
+  } finally { live.delete(row.id); draw(true); }
+}
+/** 만든 결과를 잃지 않게, 저장될 때까지 이 기기에 둔다. */
+async function saveResult(row) {
+  const got = ui.kept[row.id];
+  if (!got) return;
+  const title = `## 결과 (${(got.when ??= showWhen(Date.now()))})`;
+  if (got.body && !got.saved) {
+    // 지난번 저장이 답 없이 끊겼으면 들어갔는지 먼저 본다
+    if (!got.tried || !(await textAt(row.url)).includes(title)) { got.tried = true; keep(); await insert(row, `${title}\n${toBody(got.body)}`); }
+    got.saved = true;
+    keep();
   }
-  box.append(h('div', { class: 'row' },
-    going && btn('모두 멈추기', () => t.ais.forEach((id) => stop(`${t.id}-${id}`))),
-    !going && done.length > 1 && [
-      btn(t.sum ? '다시 정리하기' : '하나로 정리하기', () => sum(t), '', { disabled: live.has(`${t.id}-sum`) }),
-      btn('서로 검토시키기', () => { const n = send('서로의 답을 검토하고 고친 답을 내 줘', done, { from: t.id }); paint(); document.querySelector(`[data-key="${n.id}"]`)?.scrollIntoView({ block: 'start' }); })],
-    !going && done.length > 0 && btn('프로젝트로 만들기', () => {
-      const best = t.sum?.state === 'done' ? t.sum.text : t.answers[shown]?.text ?? '';
-      ui.goal = `${t.q}\n\n참고할 결론:\n${best.slice(0, 3000)}`;
-      location.hash = 'projects';
-    }, 'plain')));
-  return box;
+  if (!(await change('work', row, { status: '검수대기', summary: got.summary, link: row.link || (got.body ? row.url : ''), told: false }, { quiet: true }))) throw { code: 'input', message: '그사이 요청이 바뀌었습니다' };
+  delete ui.kept[row.id];
+  keep();
+  if (open?.id === row.id) { open.body = undefined; loadBody(open); }
+  toast('끝났습니다. 내 차례에서 확인해 주세요');
 }
-function answerView(t, id, on) {
-  const ai = aiOf(id), a = t.answers[id] ?? { state: 'lost' }, key = `${t.id}-${id}`, st = stateOf(a, key);
-  const box = h('section', { class: `answer ${on ? 'on' : ''}`, ...paintName(ai) });
-  box.append(h('header', {}, h('h3', {}, ai.name), h('small', {}, a.instead ? 'Claude가 대신 씀' : st === 'done' && a.by !== 'Claude' ? a.by?.split('/').at(-1) : '')));
-  if (st === 'run') {
-    box.append(h('div', { class: 'doc', id: `live-${key}` }, live.get(key)?.text ? markdown(visible(live.get(key).text)) : h('p', { class: 'soft wait' }, '답을 쓰는 중')),
-      h('div', { class: 'row' }, btn('멈추기', () => stop(key), 'plain')));
-  } else if (st === 'done') {
-    box.append(doc(a.text || '아래 제안을 확인해 주세요.'), sourcesOf(a.sources) || '');
-    if (a.cut) box.append(h('p', { class: 'problem' }, '길이 제한에 걸려 중간에 끊겼습니다.'));
-    if (a.bad) box.append(h('p', { class: 'problem' }, `형식이 맞지 않아 읽지 못한 제안이 ${a.bad}개 있습니다.`));
-    box.append(...a.actions.map((x) => card('turns', t, x)), h('div', { class: 'row' }, btn('복사', () => copy(a.text), 'plain'), btn('다시 답하기', () => answer(t, id), 'plain')));
-  } else if (st === 'away') box.append(h('p', { class: 'soft' }, '다른 화면에서 답을 받는 중입니다.'), h('div', { class: 'row' }, btn('여기서 다시 하기', () => answer(t, id), 'plain')));
-  else box.append(...trouble(a, ai, () => answer(t, id), () => answer(t, id, { claudeInstead: true })));
-  return box;
+const retrySave = (row) => saveResult(row).catch((e) => failed(e, '저장하지 못했습니다. '));
+
+/* ---------- 등록 ---------- */
+async function register(d) {
+  const p = running().find((x) => x.id === d.project), post = d.kind === 'SNS 게시물', m = p && S.map[p.id], source = post ? m?.posts : m?.work;
+  const title = (d.title ?? '').trim(), what = (d.what ?? '').trim();
+  if (!p) return toast('프로젝트를 골라 주세요');
+  if (!title) return toast('무엇을 맡길지 한 줄로 적어 주세요');
+  if (!source) return toast(post ? "이 프로젝트에는 '홍보 작업함'이 없습니다. 프로젝트 화면에서 정해 주세요" : '이 프로젝트의 작업 요청함을 찾지 못했습니다');
+  const kind = post ? 'post' : 'work';
+  const row = post ? { title, status: '기획중', format: d.format ?? '', date: d.due ?? '' } : { title, status: '요청', what: what || title, kind: d.kind ?? '', owner: d.owner ?? '', rank: d.rank ?? '', due: d.due ?? '', done: (d.done ?? '').trim() };
+  const input = { parent: { type: 'data_source_id', data_source_id: source.replace('collection://', '') }, pages: [{ properties: propsOf(kind, Object.fromEntries(Object.entries(row).filter(([, v]) => v))), ...(post && what ? { content: escapeText(what) } : {}) }] };
+  open.sending = true;
+  paintSheet();
+  try {
+    const got = await call('notion-create-pages', input), url = https(got?.pages?.[0]?.url);
+    ui.req = { project: d.project };
+    keep();
+    if (!url) { toast('등록했습니다'); sheet.close(); S.touched.clear(); return refresh(); }
+    const full = { ...rowOf(kind, { url }), ...row, url, id: idOf(url), at: new Date().toISOString(), ...(post ? { box: source } : { project: p.id }) };
+    storeOf(kind).set(full.id, full);
+    S.touched.set(full.id, Date.now());
+    keepRows();
+    draw(true);
+    toast('Notion에 등록했습니다');
+    if (sheet.open) show({ type: kind, id: full.id, fresh: true });
+  } catch (e) {
+    if (open) open.sending = false;
+    paintSheet();
+    const { msg } = explain(e);
+    toast(didNotRun(e) ? msg : `${msg} 등록됐을 수도 있으니 작업함을 먼저 확인해 주세요.`);
+    if (!didNotRun(e)) refresh();
+  }
 }
-function trouble(a, ai, again, instead) {
-  return [h('p', { class: a.state === 'stop' ? 'soft' : 'problem' }, a.err || '화면이 닫혀 중간에 멈췄습니다.'),
-    h('div', { class: 'row' }, fixLink(a.fix), btn('다시 하기', again), ai.via !== 'claude' && a.state === 'fail' && btn('이번만 Claude에게', instead))];
+async function addBasic(p, d) {
+  const row = { title: (d.title ?? '').trim(), text: (d.text ?? '').trim(), group: d.group || '제품', status: d.status || '초안', uses: d.uses ?? [], source: (d.source ?? '').trim() };
+  if (!row.title || !row.text) return toast('항목과 내용을 적어 주세요');
+  open.sending = true;
+  paintSheet();
+  try {
+    const got = await call('notion-create-pages', { parent: { type: 'data_source_id', data_source_id: S.map[p.id].basics.replace('collection://', '') }, pages: [{ properties: propsOf('basic', row) }] }), url = https(got?.pages?.[0]?.url);
+    if (url) { const full = { ...rowOf('basic', { url }), ...row, project: p.id }; S.basics.get(p.id)?.push(full); S.touched.set(full.id, Date.now()); }
+    edited(p.id, row.title);
+    sheet.close();
+    toast('기본사항에 더했습니다');
+    draw(true);
+  } catch (e) { if (open) open.sending = false; paintSheet(); failed(e); }
+}
+/** 저장소가 있는 프로젝트는 문서가 원본이라, 바꾼 항목을 모아 반영을 맡길 수 있게 한다. */
+function edited(pid, title) {
+  if (!S.projects.find((p) => p.id === pid)?.repo) return;
+  ui.edited[pid] = [...new Set([...(ui.edited[pid] ?? []), title])];
+  keep();
+}
+
+/* ---------- 새 프로젝트 ---------- */
+async function rename(p) {
+  const bases = basesOf(await textAt(p.url));
+  for (const b of bases.filter((x) => x.name.startsWith(OLD))) await call('notion-update-data-source', { data_source_id: b.source, title: b.name.replace(OLD, p.title) });
+  if (S.map[p.id]) S.map[p.id].raw = false;
+  saveSettings();
+}
+async function createProject(d) {
+  const p = { title: (d.title ?? '').trim(), intro: (d.intro ?? '').trim(), repo: (d.repo ?? '').trim().replace(/^https:\/\/github\.com\//, '').replace(/(\.git)?\/?$/, ''), posts: d.posts ?? '', status: '진행중' };
+  if (!p.title) return toast('프로젝트 이름을 적어 주세요');
+  if (p.repo && !/^[\w.-]+\/[\w.-]+$/.test(p.repo)) return toast('저장소는 소유자/이름으로 적어 주세요');
+  const step = (text) => { ui.making = text; paintSheet(); };
+  try {
+    step('Notion에 페이지를 만드는 중');
+    await loadHome();
+    if (!S.template) throw { code: 'input', message: "프로젝트 데이터베이스에 '새 프로젝트' 템플릿이 없습니다." };
+    const got = await call('notion-create-pages', { parent: { type: 'data_source_id', data_source_id: S.hub.replace('collection://', '') }, pages: [{ properties: propsOf('project', Object.fromEntries(Object.entries(p).filter(([, v]) => v))), template_id: S.template }] });
+    const url = https(got?.pages?.[0]?.url);
+    if (!url) throw { code: 'input', message: '만든 페이지의 주소를 받지 못했습니다. 새로고침해서 확인해 주세요.' };
+    step('작업 요청함과 기본사항이 생기기를 기다리는 중');
+    let found = false;
+    for (let i = 0; i < 20 && !found; i++) { await wait(window.__quick ?? 3000); const names = basesOf(await textAt(url)).map((b) => b.name); found = ['작업 요청함', '기본사항'].every((w) => names.some((n) => n.includes(w))); }
+    const row = { ...p, id: idOf(url), url };
+    if (found) { step('이름을 붙이는 중'); await rename(row); }
+    ui.making = '';
+    sheet.close();
+    if (going) await going;
+    await refresh();
+    toast(found ? `'${p.title}' 프로젝트를 만들었습니다. 기본사항부터 채워 주세요` : 'Notion이 아직 데이터베이스를 만들고 있습니다. 1분 뒤 새로고침해 주세요');
+    if (found) { ui.project = row.id; location.hash = '#basics'; }
+  } catch (e) { ui.making = ''; paintSheet(); failed(e); }
+}
+
+/* ---------- 처음 연결과 지시문 ---------- */
+async function connect(address) {
+  const id = idOf(address);
+  if (!id) return toast('Notion 데이터베이스 주소를 붙여 넣어 주세요');
+  S.loading = true;
+  draw(true);
+  try {
+    const text = await textAt(address.trim()), got = databaseOf(text);
+    if (!got.source || !['프로젝트', '상태'].every((f) => got.fields.includes(f))) throw { code: 'input', message: "그 주소는 '프로젝트' 데이터베이스가 아닙니다. '프로젝트'와 '상태' 속성이 있는 데이터베이스여야 합니다." };
+    Object.assign(S, { hub: got.source, hubView: got.view, hubUrl: address.trim(), template: got.template, home: got.parent, map: {}, projects: [], guides: null, ready: false, problem: null });
+    S.work.clear(); S.posts.clear(); S.basics.clear();
+    saveSettings();
+    await refresh();
+  } catch (e) { S.problem = explain(e); } finally { S.loading = false; draw(true); }
+}
+async function loadHome() {
+  if (S.template && S.home) return;
+  const got = databaseOf(await textAt(S.hubUrl || S.hub));
+  if (got.template !== S.template || got.parent !== S.home) { S.template = got.template; S.home = got.parent; saveSettings(); }
+}
+async function loadGuides() {
+  if (S.guides) return;
+  S.guides = { state: 'wait' };
+  try { await loadHome(); S.guides = { list: S.home ? directives(await textAt(S.home)) : [] }; } catch (e) { S.guides = { err: explain(e).msg }; }
+  draw();
+}
+
+/* ========== 화면: 작은 조각 ========== */
+const TINT = { 'Claude Code': 'var(--code)', Cowork: 'var(--claude)', Duet: 'var(--duet)', 뮤즈: 'var(--muse)', 나: 'var(--mine)' };
+const who = (name) => name && h('span', { class: 'who', style: { '--c': TINT[name] ?? 'var(--edge)' } }, name);
+const meta = (...parts) => { const list = parts.filter(Boolean); return h('p', { class: 'meta' }, list.flatMap((x, i) => (i ? [' · ', x] : [x]))); };
+const due = (row) => { const d = dueText(row.due); return d && row.status !== '완료' ? h('span', { class: d.late ? 'late' : '' }, d.text) : null; };
+const pill = (status) => h('span', { class: `pill${status === '검수대기' ? ' mine-tag' : ''}` }, status === '검수대기' ? '내 차례' : status);
+const field = (label, control, hint) => h('label', { class: 'field' }, h('span', {}, label), control, hint && h('small', {}, hint));
+const group = (label, control, hint) => h('div', { class: 'field' }, h('span', {}, label), control, hint && h('small', {}, hint));
+const input = (obj, key, props = {}) => h(props.rows ? 'textarea' : 'input', { id: `f-${props.name ?? key}`, value: obj[key] ?? '', autocomplete: 'off', oninput: (e) => { obj[key] = e.target.value; keep(); }, ...props });
+/** 하나 고르기. 다시 누르면 고르지 않은 것이 된다. */
+const chips = (label, obj, key, options, { must, after } = {}) => h('div', { class: 'chips', role: 'group', 'aria-label': label }, options.map((o) => btn(o, (e) => {
+  obj[key] = obj[key] === o && !must ? '' : o;
+  for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-pressed', String(b.textContent === obj[key]));
+  keep();
+  after?.();
+}, '', { 'aria-pressed': String(obj[key] === o) })));
+const many = (label, obj, key, options) => h('div', { class: 'chips', role: 'group', 'aria-label': label }, options.map((o) => btn(o, (e) => {
+  const has = (obj[key] ?? []).includes(o);
+  obj[key] = options.filter((x) => (x === o ? !has : (obj[key] ?? []).includes(x)));
+  e.currentTarget.setAttribute('aria-pressed', String(!has));
+}, '', { 'aria-pressed': String((obj[key] ?? []).includes(o)) })));
+const act = (row, label, run, cls = '') => btn(S.busy.has(row.id) ? '저장하는 중' : label, run, cls, { disabled: S.busy.has(row.id) });
+const duetLink = (cls = 'button') => link('Duet에 알리기', 'https://claude.ai/duet', cls, { onclick: () => copy('작업함 확인해 줘', "'작업함 확인해 줘'를 복사했습니다. 열린 Duet에 붙여 넣으세요") });
+const projectPick = (all = true) => running().length > 1 && h('select', { id: 'pick', 'aria-label': '프로젝트', onchange: (e) => { ui.project = e.target.value; keep(); draw(true); } },
+  all && h('option', { value: '', selected: !ui.project }, '모든 프로젝트'), running().map((p) => h('option', { value: p.id, selected: ui.project === p.id }, p.title)));
+
+/* ---------- 내 차례 ---------- */
+function fixBox(row, label, hint) {
+  return field(label, h('textarea', { id: `fix-${row.id}`, rows: 3, value: ui.fix[row.id] ?? '', placeholder: hint, oninput: (e) => { ui.fix[row.id] = e.target.value; keep(); } }));
+}
+const openFix = (row) => { ui.fix[row.id] ??= ''; draw(true); document.getElementById(`fix-${row.id}`)?.focus(); };
+const closeFix = (row) => { delete ui.fix[row.id]; keep(); draw(true); };
+
+function reviewActions(row) {
+  const q = asks(row), fixing = q || row.id in ui.fix;
+  return [
+    fixing && fixBox(row, q ? '답' : '고칠 점', q ? '알아야 할 것을 적어 주세요' : '무엇을 어떻게 고칠지 적어 주세요'),
+    h('div', { class: 'row' }, fixing
+      ? [act(row, q ? '답하고 다시 맡기기' : '고칠 점 보내기', () => sendFix('work', row), 'mine'), !q && btn('취소', () => closeFix(row), 'plain'), q && act(row, '이대로 완료', () => finish(row), 'plain')]
+      : [act(row, '승인', () => decide('work', row, { status: '승인' }, '승인했습니다. 남은 실행은 Duet이 확인받고 마칩니다'), 'mine'), btn('수정 요청', () => openFix(row)), act(row, '이대로 완료', () => finish(row), 'plain')]),
+  ];
+}
+const finish = (row) => decide('work', row, { status: '완료', told: true }, '완료로 바꿨습니다');
+
+function reviewCard(row) {
+  const q = asks(row);
+  return h('article', { class: 'ask' },
+    h('header', {}, meta(nameOf('work', row), row.kind, who(row.owner), due(row)), h('h3', {}, btn(row.title, () => show({ type: 'work', id: row.id }), 'name'))),
+    q && h('p', { class: 'lead' }, '답이 필요합니다'),
+    row.summary ? h('p', { class: 'body' }, rich(row.summary.replace(/^질문\s*:\s*/, ''))) : h('p', { class: 'soft' }, '결과 요약이 비어 있습니다. 자세히를 눌러 본문을 확인해 주세요.'),
+    h('div', { class: 'row' }, row.link && idOf(row.link) !== row.id && link('결과 열기', row.link), btn('자세히', () => show({ type: 'work', id: row.id }))),
+    reviewActions(row));
+}
+function stuckCard(row) {
+  return h('article', { class: 'ask' }, h('header', {}, meta(nameOf('work', row), row.kind), h('h3', {}, row.title)),
+    h('p', { class: 'body' }, ui.kept[row.id] ? '결과는 나왔지만 Notion에 저장되지 않았습니다.' : '앱에서 Claude가 처리하다가 멈췄습니다. 창을 닫았거나 연결이 끊겼을 수 있습니다.'),
+    h('div', { class: 'row' }, ui.kept[row.id] ? act(row, '다시 저장', () => retrySave(row), 'mine') : act(row, '다시 시작', () => runHere(row, row.kind === '조사·검토'), 'mine'),
+      act(row, '요청으로 되돌리기', () => { delete ui.kept[row.id]; decide('work', row, { status: '요청', summary: '' }, '요청으로 되돌렸습니다'); }, 'plain')));
+}
+const captionBox = (row) => (row.caption ? h('div', { class: 'post' }, h('p', { class: 'body' }, rich(row.caption)), h('div', { class: 'row' }, btn('글 복사', () => copy(row.caption), 'plain'), row.format === 'Threads' && h('small', { class: threadsLength(row.caption) > 500 ? 'warn' : '' }, `${threadsLength(row.caption)} / 500자`))) : null);
+function checkActions(row) {
+  const fixing = row.id in ui.fix;
+  return [
+    fixing && fixBox(row, '고칠 점', '뮤즈가 읽고 다시 만듭니다'),
+    h('div', { class: 'row' }, fixing ? [act(row, '고칠 점 보내기', () => sendFix('post', row), 'mine'), btn('취소', () => closeFix(row), 'plain')]
+      : [act(row, '승인', () => decide('post', row, { status: '승인' }, row.date ? `승인했습니다. ${showDay(row.date)}에 게시할 차례가 됩니다` : '승인했습니다. 게시일이 비어 있으니 정해 주세요'), 'mine'), btn('수정 요청', () => openFix(row))]),
+  ];
+}
+function checkCard(row) {
+  return h('article', { class: 'ask' },
+    h('header', {}, meta(nameOf('post', row), row.format, row.date ? `${showDay(row.date)} 게시 예정` : '게시일 없음'), h('h3', {}, btn(row.title, () => show({ type: 'post', id: row.id }), 'name'))),
+    captionBox(row) ?? h('p', { class: 'warn' }, '캡션이 비어 있습니다.'),
+    h('div', { class: 'row' }, row.link ? link('결과물 열기', row.link) : h('span', { class: 'soft' }, '결과물 링크가 없습니다'), btn('자세히', () => show({ type: 'post', id: row.id }))),
+    checkActions(row));
+}
+function publishActions(row) {
+  const threads = row.format === 'Threads', d = (ui.draft[`url-${row.id}`] ??= { url: '' });
+  return [
+    h('div', { class: 'row' }, threads && row.caption && threadsLength(row.caption) <= 500 ? link('Threads에서 올리기', `https://www.threads.com/intent/post?text=${encodeURIComponent(row.caption)}`, 'button mine')
+      : row.caption && btn('글 복사', () => copy(row.caption), 'mine'), !threads && link('Instagram 열기', 'https://www.instagram.com/'), row.link && link('결과물 열기', row.link)),
+    h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); const url = https(d.url); if (!url) return toast('올린 게시물의 주소를 붙여 넣어 주세요'); decide('post', row, { status: '게시완료', posted: url }, '게시완료로 적었습니다').then((ok) => { if (ok) { delete ui.draft[`url-${row.id}`]; keep(); } }); } },
+      input(d, 'url', { name: `url-${row.id}`, type: 'url', placeholder: '올린 게시물 주소', 'aria-label': '올린 게시물 주소' }), h('button', { type: 'submit', disabled: S.busy.has(row.id) }, '게시했음')),
+  ];
+}
+const publishCard = (row) => h('article', { class: 'ask' },
+  h('header', {}, meta(nameOf('post', row), row.format, h('span', { class: 'late' }, row.date === dayOf() ? '오늘 게시' : `${showDay(row.date)} 게시 예정이었음`)), h('h3', {}, btn(row.title, () => show({ type: 'post', id: row.id }), 'name'))),
+  captionBox(row) ?? h('p', { class: 'warn' }, '캡션이 비어 있습니다.'), publishActions(row));
+
+/** 프로젝트마다 줄 두 개. 모든 줄이 '내 차례' 역을 지난다. */
+function lines() {
+  const list = running();
+  return list.length > 0 && h('section', { class: 'map' }, h('h2', {}, '지금 어디까지 왔나'),
+    h('div', { class: 'stops head', 'aria-hidden': 'true' }, h('span'), STOPS.map((s) => h('span', { class: s.mine ? 'me' : '' }, s.name))),
+    list.map((p) => {
+      const err = S.errors.get(p.id) ?? S.errors.get(`c-${p.id}`), m = S.map[p.id] ?? {}, line = (kind, name, rows) => h('div', { class: `stops ${kind}` }, h('span', { class: 'kind' }, name),
+        count(rows, kind).map((n, i) => btn(n || h('span', { class: 'quiet' }, '0'), () => { ui.project = list.length > 1 ? p.id : ''; ui.jump = i; location.hash = kind === 'work' ? '#work' : '#posts'; draw(true); }, `stop${n ? ' has' : ''}${STOPS[i].mine ? ' me' : ''}`, { 'aria-label': `${p.title} ${name} ${STOPS[i].name} ${n}건` })));
+      return h('div', { class: 'line' }, h('h3', {}, p.title, p.status !== '진행중' && h('small', {}, ` ${p.status}`)), err && h('p', { class: 'warn' }, err),
+        line('work', '작업', [...S.work.values()].filter((r) => r.project === p.id)), m.posts && line('post', '콘텐츠', [...S.posts.values()].filter((r) => r.box === m.posts)));
+    }));
+}
+function viewMine() {
+  const t = myTurn([...S.work.values()].filter((r) => !live.has(r.id)), [...S.posts.values()]), n = turns(t);
+  const cards = [...t.stuck.map(stuckCard), ...t.publish.map(publishCard), ...t.review.map(reviewCard), ...t.check.map(checkCard)];
+  return h('div', { class: 'desk' },
+    h('section', {}, h('h1', {}, n ? `${n}건이 내 확인을 기다립니다` : '지금 확인할 일이 없습니다'),
+      t.review.some((r) => !asks(r)) && h('p', { class: 'soft' }, "승인하면 남은 배포나 발송을 Duet이 확인받고 마칩니다. 남은 일이 없으면 '이대로 완료'를 누르세요."),
+      n ? h('div', { class: 'cards' }, cards) : h('p', { class: 'soft' }, '일을 맡기면 결과가 여기로 옵니다.'),
+      !n && h('div', { class: 'row' }, btn('일 맡기기', () => newRequest(), 'primary'))),
+    h('div', { class: 'side' }, t.mine.length > 0 && h('section', {}, h('h2', {}, '내가 할 일'), h('ul', { class: 'rows' }, t.mine.map((r) => h('li', { class: 'split' }, btn([h('b', {}, r.title), meta(nameOf('work', r), r.kind, due(r))], () => show({ type: 'work', id: r.id }), 'item'), act(r, '끝냈음', () => finish(r)))))),
+      lines()));
+}
+const turns = (t) => t.review.length + t.stuck.length + t.check.length + t.publish.length;
+
+/* ---------- 작업함 ---------- */
+const fits = (r) => !ui.find.trim() || [r.title, r.what, r.summary, r.kind, r.owner].join(' ').toLowerCase().includes(ui.find.trim().toLowerCase());
+const item = (r) => h('li', {}, btn([h('b', {}, r.title), meta(!ui.project && running().length > 1 && nameOf('work', r), r.kind, who(r.owner), r.rank === '높음' && r.status !== '완료' && h('span', { class: 'late' }, '급함'), due(r)),
+  live.has(r.id) ? h('span', { class: 'wait' }, 'Claude가 쓰는 중') : asks(r) && r.status === '검수대기' ? h('span', { class: 'lead' }, '답이 필요합니다') : r.status === '수정요청' && h('span', { class: 'soft' }, '고칠 점을 전달함')], () => show({ type: 'work', id: r.id }), 'item'));
+function board() {
+  const rows = [...S.work.values()].filter((r) => inProject('work', r) && fits(r));
+  return h('div', { class: 'board', id: 'board' }, STOPS.map((s, i) => {
+    const mine = rows.filter((r) => s.work.includes(r.status)).sort(i === 4 ? (a, b) => String(b.at).localeCompare(String(a.at)) : byNeed), cut = i === 4 ? mine.slice(0, ui.done) : mine;
+    return h('section', { class: `col${mine.length ? '' : ' none'}${s.mine ? ' me' : ''}`, id: `stop-${i}` }, h('h2', {}, s.name, h('small', {}, ` ${mine.length}`)),
+      mine.length ? h('ul', { class: 'rows' }, cut.map(item)) : h('p', { class: 'soft' }, '없음'), mine.length > cut.length && btn(`${mine.length - cut.length}건 더 보기`, () => { ui.done += 20; draw(true); }, 'plain'));
+  }));
+}
+function viewWork() {
+  return [h('section', { class: 'bar' }, h('h1', {}, '작업함'), h('div', { class: 'row' },
+    h('input', { id: 'find', type: 'search', value: ui.find, placeholder: '요청 찾기', 'aria-label': '요청 찾기', oninput: (e) => { ui.find = e.target.value; $('#board').replaceWith(board()); } }), projectPick())), S.work.size ? board() : empty('아직 맡긴 일이 없습니다.')];
+}
+const empty = (text) => h('section', { class: 'empty' }, h('p', {}, text), btn('일 맡기기', () => newRequest(), 'primary'));
+
+/* ---------- 콘텐츠 ---------- */
+function postItem(r) {
+  const old = r.date && r.date < dayOf() && r.status !== '게시완료';
+  return h('li', {}, btn([h('span', { class: `day${old ? ' late' : ''}` }, r.date ? showDay(r.date) : '날짜 없음'), h('span', {}, h('b', {}, r.title), meta(running().length > 1 && !ui.project && nameOf('post', r), r.format, old && h('span', { class: 'late' }, '게시일 지남'))), pill(r.status)], () => show({ type: 'post', id: r.id }), 'item dated'));
+}
+function viewPosts() {
+  const rows = [...S.posts.values()].filter((r) => inProject('post', r)), now = rows.filter((r) => r.status !== '게시완료').sort(byDay), past = rows.filter((r) => r.status === '게시완료').sort((a, b) => byDay(b, a));
+  const first = ui.jump !== undefined && STOPS[ui.jump].post;
+  if (first) { now.sort((a, b) => first.includes(b.status) - first.includes(a.status) || byDay(a, b)); }
+  return [h('section', { class: 'bar' }, h('h1', {}, '콘텐츠'), h('div', { class: 'row' }, projectPick(), btn('게시물 기획 올리기', () => newRequest({ kind: 'SNS 게시물' })))),
+    now.length ? h('ul', { class: 'rows wide' }, now.map(postItem)) : empty(rows.length ? '남은 게시물이 없습니다.' : "'홍보 작업함'을 정한 프로젝트의 게시물이 여기에 모입니다."),
+    past.length > 0 && h('details', { open: ui.jump === 4 }, h('summary', {}, `게시한 것 ${past.length}`), h('ul', { class: 'rows wide' }, past.map(postItem)))];
+}
+
+/* ---------- 기본사항 ---------- */
+function viewBasics() {
+  const p = running().find((x) => x.id === ui.project) ?? running()[0];
+  if (!p) return empty('진행 중인 프로젝트가 없습니다.');
+  const rows = S.basics.get(p.id);
+  if (!rows) { loadBasics(p.id).catch((e) => { S.basics.set(p.id, []); S.errors.set(`b-${p.id}`, explain(e).msg); draw(); }); }
+  const list = rows ?? [], open = list.filter((r) => r.status !== '확정'), shown = ui.sure === 'open' ? open : USES.includes(ui.sure) ? list.filter((r) => r.uses.includes(ui.sure)) : list, changedList = ui.edited[p.id] ?? [], err = S.errors.get(`b-${p.id}`);
+  const tab = (key, label) => btn(label, () => { ui.sure = key; draw(true); }, '', { 'aria-pressed': String(ui.sure === key) });
+  return [
+    h('section', { class: 'bar' }, h('h1', {}, running().length > 1 ? '기본사항' : `${p.title} 기본사항`), h('div', { class: 'row' }, running().length > 1 && h('select', { id: 'pick', 'aria-label': '프로젝트', onchange: (e) => { ui.project = e.target.value; keep(); draw(true); } }, running().map((x) => h('option', { value: x.id, selected: x.id === p.id }, x.title))),
+      btn('항목 더하기', () => show({ type: 'basic', project: p.id, form: { status: '초안', uses: [...USES], group: '제품' } })))),
+    err && h('p', { class: 'warn' }, err),
+    changedList.length > 0 && h('aside', { class: 'tip' }, h('p', {}, `${changedList.length === 1 ? `'${changedList[0]}'을` : `'${changedList[0]}' 등 ${changedList.length}개를`} 바꿨습니다. 저장소 문서가 원본이면 거기에도 반영을 맡겨 주세요.`), h('div', { class: 'row' },
+      btn('반영 맡기기', () => newRequest({ project: p.id, kind: '개발', title: '기본사항을 저장소 문서에 반영', what: `Notion 기본사항에서 바꾼 항목을 저장소 문서에 반영하기: ${changedList.join(', ')}`, after: 'edited' })), btn('넘어가기', () => { delete ui.edited[p.id]; keep(); draw(true); }, 'plain'))),
+    !rows ? h('p', { class: 'soft wait' }, '읽는 중') : h('section', { class: 'stack narrow' },
+      h('div', { class: 'row between' }, h('div', { class: 'chips', role: 'group', 'aria-label': '볼 항목' }, tab('all', `전체 ${list.length}`), tab('open', `확인할 것 ${open.length}`), USES.map((u) => tab(u, u))),
+        btn(USES.includes(ui.sure) ? `${ui.sure}용으로 복사` : '모두 복사', () => copy(`# ${p.title} 기본사항\n\n${basicsText(list, USES.includes(ui.sure) ? ui.sure : '')}`, '복사했습니다. 다른 AI에게 붙여 넣을 수 있습니다'), 'plain')),
+      GROUPS.concat('그 밖').map((g) => {
+        const mine = shown.filter((r) => (g === '그 밖' ? !GROUPS.includes(r.group) : r.group === g));
+        return mine.length > 0 && h('section', { class: 'facts' }, h('h2', {}, g), h('ul', {}, mine.map((r) => h('li', {}, h('div', { class: 'fact' }, h('h3', {}, r.title, r.status !== '확정' && h('span', { class: 'pill draft' }, r.status || '미정')),
+          r.text ? h('p', { class: 'body' }, rich(r.text)) : h('p', { class: 'soft' }, r.hint || '아직 적지 않았습니다'), h('small', {}, [r.uses.join(', '), r.source && `출처: ${r.source}`].filter(Boolean).join(' · '))),
+          h('div', { class: 'row' }, r.status !== '확정' && r.text && act(r, '확정', () => decide('basic', r, { status: '확정' }, `'${r.title}'을 확정했습니다`).then((ok) => ok && (edited(p.id, r.title), draw(true)))), btn('고치기', () => show({ type: 'basic', id: r.id, project: p.id, form: { title: r.title, text: r.text, group: r.group, status: r.status, uses: [...r.uses], source: r.source } }), 'plain'))))));
+      }), !shown.length && h('p', { class: 'soft' }, ui.sure === 'open' ? '모두 확정했습니다.' : '항목이 없습니다.')),
+  ];
 }
 
 /* ---------- 프로젝트 ---------- */
-function setupProjects() {
-  const goal = h('textarea', { id: 'goal', rows: 5, value: ui.goal, placeholder: '예: 새 전자책을 알리고 싶어. 시장을 조사하고, 소개 화면 시안과 Threads 글 3개, 2주 일정까지 만들어 줘.', oninput: (e) => { ui.goal = e.target.value; } });
-  main.append(h('section', { class: 'stack new' }, h('h1', {}, '무엇을 끝내고 싶나요?'),
-    h('form', { class: 'stack', onsubmit: (e) => {
-      e.preventDefault();
-      const text = ui.goal.trim(), ids = crew();
-      if (!text) return goal.focus();
-      if (!ids.length) return toast('맡길 AI를 하나 이상 고르세요');
-      ui.goal = '';
-      plan(text, ids);
-    } }, h('label', { class: 'field' }, h('span', {}, '의뢰'), goal), slot('crew', h('div')),
-      h('div', { class: 'row' }, h('button', { class: 'primary' }, '계획 세우기'), h('small', {}, 'Duet이 일을 나눕니다. 확인한 뒤에 시작합니다.')))),
-  slot('list', h('section')));
+function viewProjects() {
+  loadGuides();
+  const g = S.guides ?? {}, ended = S.projects.filter((p) => p.status === '종료');
+  const row = (p) => h('li', { class: 'split' }, h('div', {}, h('h3', {}, p.title, h('span', { class: 'pill' }, p.status)), p.intro && h('p', { class: 'soft' }, p.intro), p.repo && h('small', {}, p.repo), S.errors.get(p.id) && h('p', { class: 'warn' }, S.errors.get(p.id))),
+    h('div', { class: 'row' }, S.map[p.id]?.raw && act(p, '데이터베이스 이름 정리', () => { S.busy.add(p.id); draw(true); rename(p).then(() => toast('이름을 정리했습니다'), failed).finally(() => { S.busy.delete(p.id); draw(true); }); }), btn('고치기', () => show({ type: 'project', id: p.id, form: { title: p.title, intro: p.intro, repo: p.repo, posts: p.posts, status: p.status } })), link('Notion', p.url, 'button plain')));
+  return [
+    h('section', { class: 'bar' }, h('h1', {}, '프로젝트'), h('div', { class: 'row' }, btn('새 프로젝트', () => show({ type: 'project', form: (ui.draft.newProject ??= {}) })))),
+    h('ul', { class: 'rows wide plainrows' }, S.projects.filter((p) => p.status !== '종료').map(row)),
+    ended.length > 0 && h('details', {}, h('summary', {}, `끝난 프로젝트 ${ended.length}`), h('ul', { class: 'rows wide plainrows' }, ended.map(row))),
+    h('section', { class: 'stack' }, h('h2', {}, '자동으로 돌게 하기'), h('p', { class: 'soft' }, '지시문을 뮤즈와 Duet에 한 번씩 넣으면 정한 시각에 작업함을 확인합니다. 원본은 Notion에 있습니다.'),
+      g.err ? h('p', { class: 'warn' }, g.err) : g.list ? (g.list.length ? h('ul', { class: 'rows wide plainrows' }, g.list.map((d) => h('li', { class: 'split' }, h('details', {}, h('summary', {}, d.title), h('pre', {}, d.body)), btn('복사', () => copy(d.body, '지시문을 복사했습니다'))))) : h('p', { class: 'soft' }, "프로젝트 데이터베이스가 있는 페이지에서 '지시문'을 찾지 못했습니다.")) : h('p', { class: 'soft wait' }, '읽는 중'),
+      h('div', { class: 'row' }, duetLink(), S.home && link('Notion 허브 열기', S.home, 'button plain'))),
+    h('section', { class: 'stack' }, h('h2', {}, '앱으로 쓰기'), h('div', { class: 'row', id: 'install' }, installRow()), h('details', {}, h('summary', {}, '다른 Notion 데이터베이스에 연결'), setup())),
+  ];
 }
-const crew = () => (ui.crew ?? ais().map((a) => a.id)).filter((id) => ais().some((a) => a.id === id));
-function progress(p) {
-  if (p.state === 'planning') return stateOf({ ...p, state: 'run' }, p.id) === 'lost' ? '계획을 세우다 멈춤' : '계획 세우는 중';
-  if (p.state === 'noplan') return '계획을 세우지 못함';
-  return { ready: '시작 전', run: '진행 중', pause: '멈춤', done: '끝남' }[p.state] ?? '';
+let installState = '';
+function installRow() {
+  if (installState === 'available') return btn('이 컴퓨터에 앱으로 설치', async () => { const d = await use('desktop'); installState = (await d.install.request().catch(() => '')) === 'installed' ? 'installed' : installState; draw(true); }, 'primary');
+  if (installState === 'installed') return h('p', { class: 'soft' }, '이 컴퓨터에 앱으로 설치되어 있습니다.');
+  if (installState === 'inside') return h('p', { class: 'soft' }, '설치한 앱에서 보고 있습니다.');
+  return h('p', { class: 'soft' }, '맥북과 윈도우: Claude 데스크톱 앱에서 이 화면을 열면 여기에 설치 버튼이 나옵니다. 폰: Claude 앱에서 이 화면을 열어 씁니다.');
 }
-function drawProjects() {
-  once('crew', JSON.stringify([crew(), ais().map((a) => [a.id, needsLink(a)])]), () => pickAis(crew(), (id, on) => { ui.crew = toggle(crew(), id, on); }));
-  const list = [...data.projects.values()].sort((a, b) => b.at - a.at);
-  const waits = (p) => [...data.tasks.values()].filter((t) => t.project === p.id).reduce((n, t) => n + opens(t).length, 0);
-  once('list', JSON.stringify(list.map((p) => [p.id, p.title, progress(p), waits(p)])), () => [h('h2', {}, '프로젝트'),
-    list.length ? h('ul', { class: 'projects' }, list.map((p) => h('li', {}, h('a', { class: 'project', href: `#p-${p.id}` }, h('strong', {}, p.title), h('span', { class: 'meta' }, `${progress(p)} · ${shortDate(p.at)}`), waits(p) > 0 && h('span', { class: 'mine-tag' }, `내 차례 ${waits(p)}`)))))
-      : h('p', { class: 'soft' }, '아직 없습니다. 첫 의뢰를 적어 보세요.')]);
-}
+const setup = () => { const d = (ui.draft.hub ??= { url: '' }); return h('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); connect(d.url); } }, field("'프로젝트' 데이터베이스 주소", input(d, 'url', { name: 'hub', type: 'url', placeholder: 'https://app.notion.com/p/…' }), 'Notion에서 데이터베이스를 열고 링크를 복사해 붙여 넣으세요.'), h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', disabled: S.loading }, S.loading ? '확인하는 중' : '연결'))); };
 
-function setupProject(pid) {
-  watch(pid);
-  for (const n of ['head', 'board', 'review', 'asks', 'files']) main.append(slot(n, h('section', { class: n === 'asks' ? 'asks' : n })));
-}
-function drawProject(pid) {
-  const p = data.projects.get(pid);
-  if (!p && !loaded) return once('head', 'wait', () => h('p', { class: 'soft' }, '불러오는 중'));
-  if (!p) return once('head', 'none', () => [h('h1', {}, '프로젝트를 찾지 못했습니다'), h('p', {}, h('a', { href: '#projects' }, '프로젝트 목록으로'))]);
-  const tasks = tasksOf(pid), states = tasks.map((t) => stateOf(t, t.id)), st = progress(p);
-  const stuck = p.state === 'run' && !states.includes('run') && !states.includes('away') && !live.has(`${pid}-review`);
-  const ready = tasks.some((t) => t.state === 'wait' && t.after.every((k) => data.tasks.get(k)?.state === 'done'));
-  const allDone = tasks.length > 0 && tasks.every((t) => t.state === 'done'), now = () => data.projects.get(pid);
-
-  once('head', JSON.stringify([p.title, p.goal, p.err, st, stuck, ready, allDone, states]), () => [
-    h('p', { class: 'status', role: 'status' }, stuck && (ready || allDone) ? '화면이 닫혀 멈춤' : stuck ? '풀어야 할 문제가 있어 멈춤' : `${st}${tasks.length && p.state === 'run' ? ` (${states.filter((s) => s === 'done').length}/${tasks.length})` : ''}`),
-    h('h1', {}, p.title), h('details', { class: 'fold' }, h('summary', {}, '의뢰 내용'), h('p', { class: 'body goal' }, p.goal)),
-    p.err && h('p', { class: 'problem' }, p.err),
-    h('div', { class: 'row' },
-      p.state === 'ready' && btn('이대로 시작', () => start(now()), 'mine'),
-      (p.state === 'noplan' || p.state === 'ready' || st === '계획을 세우다 멈춤') && btn('계획 다시 세우기', () => makePlan(now()), p.state === 'ready' ? 'plain' : 'primary'),
-      stuck && (ready || allDone) && btn('이어 하기', () => pump(pid), 'mine'),
-      p.state === 'run' && states.includes('run') && btn('모두 멈추기', () => { const x = now(); x.state = 'pause'; save('projects', x); tasks.forEach((t) => stop(t.id)); }),
-      p.state === 'pause' && btn('다시 시작', () => { for (const t of tasksOf(pid)) if (['stop', 'fail'].includes(t.state)) { t.state = 'wait'; save('tasks', t); } start(now()); }, 'primary'),
-      twice('지우기', '정말 지우기', () => { tasks.forEach((t) => { stop(t.id); drop('tasks', t.id); }); stop(pid); drop('projects', pid); location.hash = 'projects'; })),
-    p.state === 'run' && !stuck && h('small', {}, '이 화면을 열어 두는 동안 진행됩니다. 닫으면 멈추고, 나중에 이어 할 수 있습니다.')]);
-
-  const version = JSON.stringify([p.state, tasks.map((t) => [t.id, t.ai, t.title, stateOf(t, t.id), t.err, opens(t).length])]);
-  once('board', version, () => (!tasks.length ? p.state === 'planning' && live.has(pid) && h('p', { class: 'soft wait' }, 'Duet이 의뢰를 읽고 일을 나누는 중') : p.state === 'ready' ? planView(p, tasks) : boardView(tasks)));
-  once('review', JSON.stringify([p.review, live.has(`${pid}-review`)]), () => reviewView(p, tasks));
-  const asking = tasks.flatMap((t) => opens(t).map((a) => ({ key: a.id, ver: ver(t), item: { t, a } })));
-  slots.asks.hidden = !asking.length;
-  if (!slots.asks.firstChild) slots.asks.append(h('h2', {}, '내 차례'), slot('cards', h('div', { class: 'cards' })));
-  keyed(slots.cards, asking, ({ t, a }) => card('tasks', t, a, `${aiOf(t.ai).name}: ${t.title}`));
-  const finished = tasks.filter((t) => t.text);
-  once('files', JSON.stringify(finished.map((t) => [t.id, t.title, rev.get(t.id)])), () => finished.length > 0 && [h('h2', {}, '결과 문서'),
-    h('ul', { class: 'projects' }, finished.map((t) => h('li', {}, h('button', { type: 'button', class: 'project', onclick: () => openSheet(t.id) }, h('strong', {}, t.title), h('span', { class: 'meta' }, `${aiOf(t.ai).name}${t.instead ? ' 자리를 Claude가 대신 씀' : ''}`)))))]);
-}
-function planView(p, tasks) {
-  const title = (k) => tasks.find((t) => t.id === k)?.title;
-  return h('ol', { class: 'plan' }, tasks.map((t) => h('li', paintName(aiOf(t.ai)),
-    h('div', {}, h('b', {}, t.title), h('small', {}, [t.after.length ? `${t.after.map(title).filter(Boolean).map((x) => `'${x}'`).join(', ')} 다음에` : '바로 시작', ...t.reads.map((r) => `${READS[r]} 봄`)].join(' · ')),
-      h('details', { class: 'fold' }, h('summary', {}, '맡길 내용'), h('p', { class: 'body' }, t.brief))),
-    h('div', { class: 'row' }, h('label', {}, h('span', { class: 'quiet' }, `${t.title} 맡을 AI`), h('select', { onchange: (e) => { t.ai = e.target.value; save('tasks', t); } }, ais().map((a) => h('option', { value: a.id, selected: a.id === t.ai }, a.name)))),
-      btn('빼기', () => { for (const x of tasks) if (x.after.includes(t.id)) { x.after = [...new Set([...x.after.filter((k) => k !== t.id), ...t.after])]; save('tasks', x); } drop('tasks', t.id); draw(); }, 'plain')))));
-}
-const SAY = { wait: '기다림', run: '하는 중', done: '끝남', fail: '문제 있음', stop: '멈춤', lost: '멈춤', away: '다른 화면에서 하는 중' };
-function boardView(tasks) {
-  const at = levels(tasks.map((t) => ({ ...t, key: t.id }))), cols = Math.max(...at.values()) + 1;
-  const lanes = ais().map((a) => a.id).concat(tasks.map((t) => t.ai)).filter((id, i, l) => l.indexOf(id) === i && tasks.some((t) => t.ai === id));
-  return h('div', { class: 'lanes', style: { '--cols': cols } }, lanes.map((id) => {
-    const ai = aiOf(id), own = tasks.filter((t) => t.ai === id), n = own.reduce((s, t) => s + opens(t).length, 0);
-    return h('section', { class: 'lane', ...paintName(ai) }, h('h3', {}, ai.name, h('small', {}, ai.job)),
-      Array.from({ length: cols }, (_, c) => h('div', { class: 'cell' }, own.filter((t) => at.get(t.id) === c).map((t) => {
-        const st = stateOf(t, t.id);
-        return h('button', { type: 'button', class: `stop st-${st}`, onclick: () => openSheet(t.id) }, h('i', { 'aria-hidden': 'true' }), h('b', {}, t.title), h('span', { class: 'state' }, t.instead && st === 'done' ? 'Claude가 대신 씀' : SAY[st]), t.err && h('span', { class: 'note' }, t.err));
-      }))),
-      h('div', { class: 'end' }, n > 0 && btn(`내 차례 ${n}`, () => slots.asks.scrollIntoView({ block: 'start' }), 'mine-tag')));
-  }));
-}
-function reviewView(p, tasks) {
-  const r = p.review, key = `${p.id}-review`;
-  if (!r) return null;
-  if (live.has(key)) return h('p', { class: 'soft wait' }, 'Duet이 결과를 맞대어 보는 중');
-  if (r.state !== 'done') return [h('p', { class: 'problem' }, r.err || '결과를 맞대어 보다가 멈췄습니다.'), btn('다시 보기', () => review(data.projects.get(p.id)))];
-  return [h('h2', {}, 'Duet의 정리'), h('p', {}, r.overview),
-    r.fixes.length > 0 && [h('h3', {}, '승인 전에 고칠 것'), h('ul', { class: 'fixes' }, r.fixes.map((f) => { const t = tasks.find((x) => x.id === f.task); return t && h('li', {}, h('p', {}, h('b', {}, `${t.title}: `), f.note), btn(`${aiOf(t.ai).name}에게 고치게 하기`, () => redo(t, f.note))); }))],
-    r.decisions.length > 0 && [h('h3', {}, '직접 정할 것'), h('ul', {}, r.decisions.map((d) => h('li', {}, d)))]];
-}
-
-/* ---------- 결과 문서 ---------- */
-function openSheet(id) {
-  sheetTask = id;
-  delete sheet.dataset.ver;
-  drawSheet();
+/* ========== 시트 ========== */
+function show(spec) {
+  open = spec;
+  paintSheet();
   if (!sheet.open) sheet.showModal();
+  sheet.append(toastBox);
   sheet.scrollTop = 0;
+  if (['work', 'post'].includes(spec.type)) loadBody(spec);
 }
-sheet.addEventListener('close', () => { sheetTask = ''; sheet.replaceChildren(); });
-sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
-function drawSheet() {
-  const t = data.tasks.get(sheetTask), p = t && data.projects.get(t.project);
-  if (!t || !p) return sheet.close();
-  const v = `${t.id}|${ver(t)}`;
-  if (sheet.dataset.ver === v || (sheet.contains(document.activeElement) && document.activeElement.matches('textarea, input, select') && sheet.dataset.ver?.startsWith(t.id) && !live.has(t.id))) return;
-  sheet.dataset.ver = v;
-  const ai = aiOf(t.ai), st = stateOf(t, t.id), html = t.text && htmlOf(t.text);
-  const note = h('textarea', { rows: 3, placeholder: '무엇을 어떻게 고칠까요?', 'aria-label': '고칠 점' });
-  const file = `${t.title.replace(/[\\/:*?"<>|]/g, ' ').slice(0, 60)}`;
-  const saveAs = async (filename, body) => {
-    const d = await use('downloads');
-    if (!d) return copy(body, '이 화면에서는 파일로 저장할 수 없어 복사했습니다');
-    d.save({ filename, data: body }).then(() => toast('저장했습니다'), (e) => { if (e?.code !== 'declined') toast('저장하지 못했습니다'); });
+const newRequest = (preset = {}) => {
+  const one = running().length === 1 ? running()[0].id : '';
+  if (!ui.req.title && !ui.req.what) ui.req = { project: ui.req.project };
+  const d = Object.assign(ui.req, preset);
+  d.project = running().some((p) => p.id === d.project) ? d.project : ui.project || one;
+  keep();
+  show({ type: 'new' });
+};
+async function loadBody(spec) {
+  const row = storeOf(spec.type).get(spec.id);
+  if (!row || spec.body !== undefined) return;
+  spec.body = null;
+  try { spec.body = bodyOf(pageOf(await textAt(row.url)).body); } catch (e) { spec.body = ''; spec.bodyErr = explain(e).msg; }
+  if (open === spec) paintSheet();
+}
+function bodyBox() {
+  if (open.body === null || open.body === undefined) return h('p', { class: 'soft wait' }, '본문을 읽는 중');
+  if (open.bodyErr) return h('p', { class: 'warn' }, open.bodyErr);
+  if (!open.body) return null;
+  const box = h('div', { class: 'doc' }, markdown(open.body)), walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) if (/[\uE100-\uE17F]/.test(walk.currentNode.data)) walk.currentNode.data = settle(walk.currentNode.data);
+  return h('section', {}, h('h3', {}, '본문'), box);
+}
+const facts = (...pairs) => h('dl', { class: 'facts2' }, pairs.filter(([, v]) => v && v.length !== 0).map(([k, v]) => [h('dt', {}, k), h('dd', { class: 'body' }, typeof v === 'string' ? rich(v) : v)]));
+
+function startBlock(row) {
+  const p = projectOf(row), how = row.owner === '나' ? 'me' : startsWith(row), url = codeUrl(codePrompt(row, p, S.map[p.id]?.basicsUrl), p.repo);
+  open.web ??= row.kind !== '문서';
+  const here = () => [act(row, '지금 Claude로 처리', () => runHere(row, open?.web), 'primary')];
+  const code = (cls) => link('Claude Code로 열기', url, cls, { onclick: () => decide('work', row, { status: '진행중', owner: 'Claude Code' }, '진행중으로 바꿨습니다. 열린 화면에서 보내기를 눌러야 시작합니다') });
+  const say = {
+    me: '내가 하기로 한 일입니다.', here: '이 화면에서 Claude가 바로 조사하고 써서 Notion에 남깁니다. 창을 닫지 말아 주세요.',
+    code: p.repo ? `지시가 채워진 Claude Code 화면이 ${p.repo} 저장소로 열립니다. 보내기를 누르면 시작합니다.` : '지시가 채워진 Claude Code 화면이 열립니다. 이 프로젝트에는 저장소가 정해져 있지 않으니 열린 화면에서 골라 주세요.',
+    duet: 'Duet이 다음에 작업함을 확인할 때 시작합니다. 지금 시작하려면 Duet에 알려 주세요.', any: '글로 끝나는 일은 여기서 바로, 저장소를 고치는 일은 Claude Code로 시작합니다. 그대로 두면 Duet이 다음 확인 때 나눠 맡깁니다.',
   };
-  const body = h('div', { class: 'sheet-in', ...paintName(ai) },
-    h('header', {}, h('div', {}, h('small', {}, `${ai.name} · ${t.instead && st === 'done' ? 'Claude가 대신 씀' : SAY[st]}`), h('h2', { id: 'sheet-title' }, t.title)), btn('닫기', () => sheet.close())),
-    h('details', { class: 'fold' }, h('summary', {}, '맡긴 내용'), h('p', { class: 'body' }, t.brief)),
-    st === 'run' && [h('div', { class: 'doc', id: `live-${t.id}` }, live.get(t.id)?.text ? markdown(visible(live.get(t.id).text)) : h('p', { class: 'soft wait' }, '일하는 중')), h('div', { class: 'row' }, btn('멈추기', () => stop(t.id)))],
-    st === 'away' && h('div', { class: 'row' }, btn('여기서 다시 하기', () => retry(t))),
-    ['fail', 'stop', 'lost'].includes(st) && h('div', { class: 'stack' }, trouble(t, ai, () => retry(t), () => retry(t, { claudeInstead: true }))),
-    st === 'done' && [
-      html && h('figure', { class: 'preview' }, h('iframe', { sandbox: 'allow-scripts', srcdoc: html, title: `${t.title} 미리보기` }), h('figcaption', { class: 'row' }, btn('HTML 저장', () => saveAs(`${file}.html`, html)))),
-      doc(html ? t.text.replace(/```html[\s\S]*?```/, '') : t.text || '아래 제안을 확인해 주세요.'), sourcesOf(t.sources),
-      t.cut && h('p', { class: 'problem' }, '길이 제한에 걸려 중간에 끊겼습니다.'), t.bad > 0 && h('p', { class: 'problem' }, `형식이 맞지 않아 읽지 못한 제안이 ${t.bad}개 있습니다.`),
-      h('div', { class: 'row' }, btn('복사', () => copy(t.text)), btn('Markdown 저장', () => saveAs(`${file}.md`, `# ${t.title}\n\n${t.text}`)),
-        t.notion ? link('Notion에서 보기', t.notion) : btn(busy.has(t.id) ? 'Notion에 저장 중' : 'Notion에 저장', () => toNotion(t), '', { disabled: busy.has(t.id) })),
-      (t.actions ?? []).map((a) => card('tasks', t, a)),
-      h('form', { class: 'stack redo', onsubmit: (e) => { e.preventDefault(); const text = note.value.trim(); if (!text) return note.focus(); document.activeElement.blur(); redo(t, text); } }, h('label', { class: 'field' }, h('span', {}, '고쳐서 다시 맡기기'), note), h('div', { class: 'row' }, h('button', {}, '다시 맡기기')))]);
-  sheet.replaceChildren(body);
+  return h('section', { class: 'guide' }, h('h3', {}, open.fresh ? '등록했습니다. 어떻게 시작할까요?' : row.status === '수정요청' ? '다시 시작하기' : '시작하기'), h('p', {}, say[how]),
+    h('div', { class: 'row' }, how === 'me' ? act(row, '끝냈음', () => finish(row), 'primary') : how === 'here' ? here() : how === 'code' ? code('button primary') : how === 'any' ? [here(), code('button')] : null, how !== 'me' && duetLink(how === 'duet' ? 'button primary' : 'button plain')),
+    ['here', 'any'].includes(how) && h('label', { class: 'opt' }, h('input', { type: 'checkbox', id: 'web', checked: open.web, onchange: (e) => { open.web = e.target.checked; } }), '웹에서 최신 자료도 찾기'));
 }
-async function toNotion(t) {
-  if (busy.has(t.id)) return;
-  busy.add(t.id);
-  touch(t);
-  try {
-    const r = await call('Notion', 'notion-create-pages', { creation_mode: 'draft', pages: [{ properties: { title: t.title }, content: t.text }] }, { cache: false });
-    t = data.tasks.get(t.id) ?? t;
-    t.notion = linkOf(r) || 'https://www.notion.so';
-    toast('Notion에 비공개 초안으로 저장했습니다');
-  } catch (e) { toast(didNotRun(e) ? explain(e, 'Notion').msg : '저장됐는지 확인하지 못했습니다. Notion을 먼저 확인해 주세요'); }
-  busy.delete(t.id);
-  delete sheet.dataset.ver;
-  save('tasks', t).catch(() => {});
+function workState(row) {
+  if (live.has(row.id)) return h('section', { class: 'guide' }, h('h3', { class: 'wait' }, 'Claude가 쓰는 중'), h('div', { class: 'doc', id: `live-${row.id}` }, markdown(live.get(row.id).text)), h('div', { class: 'row' }, btn('멈추기', () => live.get(row.id)?.ctl.abort())));
+  if (ui.kept[row.id]) return h('section', { class: 'guide' }, h('h3', {}, '저장하지 못한 결과'), h('p', { class: 'body' }, ui.kept[row.id].summary), h('div', { class: 'row' }, act(row, '다시 저장', () => retrySave(row), 'mine'), btn('결과 복사', () => copy(`${ui.kept[row.id].summary}\n\n${ui.kept[row.id].body}`)), btn('버리기', () => { delete ui.kept[row.id]; keep(); draw(true); }, 'plain')));
+  if (['요청', '수정요청'].includes(row.status)) return startBlock(row);
+  if (row.status === '진행중') return h('section', { class: 'guide' }, h('p', {}, stalled(row) ? '앱에서 처리하다가 멈춘 일입니다.' : marked(row) ? '다른 화면에서 Claude가 처리하는 중일 수 있습니다.' : '진행 중입니다. 결과가 나오면 내 차례로 옵니다.'), h('div', { class: 'row' }, stalled(row) && act(row, '다시 시작', () => runHere(row, row.kind === '조사·검토'), 'mine'), act(row, '요청으로 되돌리기', () => decide('work', row, { status: '요청', ...(marked(row) ? { summary: '' } : {}) }, '요청으로 되돌렸습니다'), 'plain')));
+  if (row.status === '검수대기') return h('section', { class: 'guide' }, row.summary && h('p', { class: 'body' }, rich(row.summary)), row.link && idOf(row.link) !== row.id && h('div', { class: 'row' }, link('결과 열기', row.link)), reviewActions(row));
+  if (row.status === '승인') return h('section', { class: 'guide' }, h('p', {}, '승인했습니다. 남은 배포나 발송은 Duet이 확인받고 마칩니다.'), h('div', { class: 'row' }, act(row, '완료로 바꾸기', () => finish(row)), duetLink('button plain')));
+  return h('section', { class: 'guide' }, h('p', {}, '끝난 일입니다.'), h('div', { class: 'row' }, act(row, '다시 열기', () => decide('work', row, { status: '요청' }, '요청으로 되돌렸습니다'), 'plain')));
+}
+function postState(row) {
+  const go = (label, status, said, cls = 'plain') => act(row, label, () => decide('post', row, { status }, said), cls);
+  if (row.status === '기획중') return h('section', { class: 'guide' }, h('p', {}, '기획을 다 봤으면 제작을 맡기세요. 뮤즈가 다음 확인 때 글과 사진, 영상을 만듭니다.'), h('div', { class: 'row' }, go('제작 맡기기', '제작대기', '제작대기로 바꿨습니다. 뮤즈가 다음 확인 때 만듭니다', 'primary')));
+  if (['제작대기', '수정요청'].includes(row.status)) return h('section', { class: 'guide' }, h('p', {}, '뮤즈가 만들 차례입니다. 다 되면 내 차례로 옵니다.'), h('div', { class: 'row' }, go('기획중으로 되돌리기', '기획중', '기획중으로 되돌렸습니다')));
+  if (row.status === '검수대기') return h('section', { class: 'guide' }, captionBox(row), row.link && h('div', { class: 'row' }, link('결과물 열기', row.link)), checkActions(row));
+  if (row.status === '승인') return h('section', { class: 'guide' }, h('p', {}, row.date ? `${showDay(row.date)}에 게시합니다. 뮤즈가 그날 확인받고 올리거나, 직접 올리고 주소를 적어 주세요.` : '게시일이 비어 있습니다. 고치기에서 정해 주세요.'), captionBox(row), publishActions(row));
+  return h('section', { class: 'guide' }, h('p', {}, '게시했습니다.'), h('div', { class: 'row' }, row.posted && link('게시물 보기', row.posted)));
+}
+function editForm(kind, row) {
+  const f = open.edit, set = (label, key, props) => field(label, input(f, key, props));
+  const parts = kind === 'work'
+    ? [set('요청', 'title'), set('요청 내용', 'what', { rows: 4 }), set('완료 기준', 'done', { rows: 2 }), group('종류', chips('종류', f, 'kind', KINDS)), group('담당', chips('담당', f, 'owner', OWNERS)), group('우선순위', chips('우선순위', f, 'rank', RANKS)), set('마감', 'due', { type: 'date' })]
+    : [set('제목', 'title'), set('캡션', 'caption', { rows: 6 }), group('형식', chips('형식', f, 'format', FORMATS)), set('게시일', 'date', { type: 'date' }), set('결과물 링크', 'link', { type: 'url' })];
+  return h('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); const patch = changed(row, f); if (patch.title === '') return toast('제목을 적어 주세요'); if (patch.link && !https(patch.link)) return toast('링크는 https://로 시작해야 합니다'); if (!Object.keys(patch).length) { open.edit = null; return paintSheet(); } decide(kind, row, patch, '고쳤습니다').then((ok) => { if (ok && open) { open.edit = null; paintSheet(); } }); } },
+    parts, h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', disabled: S.busy.has(row.id) }, S.busy.has(row.id) ? '저장하는 중' : '저장'), btn('취소', () => { open.edit = null; paintSheet(); }, 'plain')));
+}
+const pickEdit = (kind, row) => Object.fromEntries((kind === 'work' ? ['title', 'what', 'done', 'kind', 'owner', 'rank', 'due'] : ['title', 'caption', 'format', 'date', 'link']).map((k) => [k, row[k] ?? '']));
+
+const SHEETS = {
+  work() {
+    const row = S.work.get(open.id);
+    if (!row) return ['요청', h('p', { class: 'soft' }, '이 요청은 더 이상 목록에 없습니다.')];
+    const extra = ['검수대기'].includes(row.status);
+    return [row.title, meta(nameOf('work', row), pill(row.status), row.kind, who(row.owner), row.rank && `우선순위 ${row.rank}`, due(row)), workState(row),
+      open.edit ? editForm('work', row) : [facts(['요청 내용', row.what], ['완료 기준', row.done], ['고칠 점', row.fix], ['결과 요약', !extra && !marked(row) && row.summary], ['결과 링크', !extra && row.link && idOf(row.link) !== row.id && row.link], ['요청한 날', row.at && showDay(dayOf(new Date(row.at)))]),
+        h('div', { class: 'row' }, btn('고치기', () => { open.edit = pickEdit('work', row); paintSheet(); }), link('Notion에서 열기', row.url, 'button plain')), !live.has(row.id) && bodyBox()]];
+  },
+  post() {
+    const row = S.posts.get(open.id);
+    if (!row) return ['게시물', h('p', { class: 'soft' }, '이 게시물은 더 이상 목록에 없습니다.')];
+    const own = ['검수대기', '승인'].includes(row.status);
+    return [row.title, meta(nameOf('post', row), pill(row.status), row.format, row.date && showDay(row.date), row.real && '실제 화면만 사용'), postState(row),
+      open.edit ? editForm('post', row) : [facts(['캡션', !own && row.caption], ['결과물', !own && row.link], ['게시물', row.posted], ['출처', row.source], ['성과', ['reach', 'saves', 'shares', 'signups'].map((k, i) => row[k] !== '' && row[k] !== undefined && `${['도달', '저장', '공유', '신청'][i]} ${row[k]}`).filter(Boolean).join(' · ')]),
+        h('div', { class: 'row' }, btn('고치기', () => { open.edit = pickEdit('post', row); paintSheet(); }), link('Notion에서 열기', row.url, 'button plain')), bodyBox()]];
+  },
+  new() {
+    const d = ui.req, post = d.kind === 'SNS 게시물', p = running().find((x) => x.id === d.project), again = () => paintSheet();
+    return [post ? '게시물 기획 올리기' : '일 맡기기', h('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); const mark = d.after === 'edited' && d.project; register(d).then(() => { if (mark && !ui.req.title) { delete ui.edited[mark]; keep(); draw(); } }); } },
+      running().length > 1 && group('프로젝트', h('div', { class: 'chips', role: 'group', 'aria-label': '프로젝트' }, running().map((x) => btn(x.title, () => { d.project = x.id; keep(); paintSheet(); }, '', { 'aria-pressed': String(d.project === x.id) })))),
+      field(post ? '제목' : '무엇을 맡길까요?', input(d, 'title', { placeholder: post ? '예: 첫 주 이용 후기 캐러셀' : '예: 비슷한 서비스 다섯 곳의 가격 비교', maxLength: 200 })),
+      group('종류', chips('종류', d, 'kind', [...KINDS, 'SNS 게시물'], { after: again }), !d.kind && '고르지 않으면 Duet이 정합니다.'),
+      post && p && !S.map[p.id]?.posts && h('p', { class: 'warn' }, "이 프로젝트에는 '홍보 작업함'이 없습니다. 프로젝트 화면에서 먼저 정해 주세요."),
+      field(post ? '기획 내용' : '자세한 내용', input(d, 'what', { rows: 5, placeholder: post ? '훅, 핵심 메시지, 행동 유도 문구, 장면' : '배경, 범위, 참고할 링크. 비워도 됩니다' })),
+      post ? [group('형식', chips('형식', d, 'format', FORMATS)), field('게시일', input(d, 'due', { type: 'date' }))]
+        : h('details', { open: Boolean(d.done || d.due || d.rank || d.owner) }, h('summary', {}, '완료 기준, 마감, 담당'), h('div', { class: 'stack' }, field('완료 기준', input(d, 'done', { rows: 2, placeholder: '무엇이 되면 끝난 것인지' })), field('마감', input(d, 'due', { type: 'date' })), group('우선순위', chips('우선순위', d, 'rank', RANKS)), group('담당', chips('담당', d, 'owner', OWNERS)))),
+      h('p', { class: 'soft' }, '비밀번호나 고객 정보는 적지 마세요. 적은 글은 Notion에 저장되고 AI가 읽습니다.'),
+      h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', disabled: open.sending }, open.sending ? '등록하는 중' : '등록'), (d.title || d.what) && btn('지우기', () => { ui.req = { project: d.project }; keep(); paintSheet(); }, 'plain')))];
+  },
+  basic() {
+    const p = S.projects.find((x) => x.id === open.project), row = open.id && S.basics.get(p.id)?.find((r) => r.id === open.id), f = open.form, busy = open.sending || (row && S.busy.has(row.id));
+    return [row ? row.title : '항목 더하기', h('form', { class: 'stack', onsubmit: (e) => {
+      e.preventDefault();
+      if (!row) return addBasic(p, f);
+      const patch = changed(row, f);
+      if (!Object.keys(patch).length) return sheet.close();
+      if (patch.title === '') return toast('항목 이름을 적어 주세요');
+      decide('basic', row, patch, '고쳤습니다').then((ok) => { if (ok) { edited(p.id, row.title); sheet.close(); draw(true); } });
+    } }, field('항목', input(f, 'title', { name: 'b-title' })), field('내용', input(f, 'text', { name: 'b-text', rows: 8 }), row?.hint), group('상태', chips('상태', f, 'status', SURE, { must: true }), '초안과 미정은 AI가 확정된 것처럼 쓰지 않습니다.'),
+      group('쓰는 곳', many('쓰는 곳', f, 'uses', USES)), group('분류', chips('분류', f, 'group', GROUPS, { must: true })), field('출처', input(f, 'source', { name: 'b-source' })),
+      h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', disabled: busy }, busy ? '저장하는 중' : '저장'), row && link(row.images ? '참고 이미지 보기' : 'Notion에서 이미지 넣기', row.url, 'button plain')))];
+  },
+  project() {
+    const row = open.id && S.projects.find((p) => p.id === open.id), f = open.form, shared = [...new Map(S.projects.filter((p) => p.posts && p.id !== open.id).map((p) => [p.posts, p.title]))], busy = ui.making || (row && S.busy.has(row.id));
+    return [row ? row.title : '새 프로젝트', h('form', { class: 'stack', onsubmit: (e) => {
+      e.preventDefault();
+      if (f.posts && !https(f.posts)) return toast('홍보 작업함은 https://로 시작하는 주소여야 합니다');
+      if (!row) return createProject(f).then(() => { if (!sheet.open) { delete ui.draft.newProject; keep(); } });
+      const patch = changed(row, f);
+      if (patch.title === '') return toast('이름을 적어 주세요');
+      if (!Object.keys(patch).length) return sheet.close();
+      decide('project', row, patch, '고쳤습니다').then((ok) => { if (ok) { sheet.close(); refresh(); } });
+    } }, field('이름', input(f, 'title', { name: 'p-title' })), field('한 줄 소개', input(f, 'intro', { name: 'p-intro', rows: 2, placeholder: '누가 무엇을 하려고 쓰는지' })), field('GitHub 저장소', input(f, 'repo', { name: 'p-repo', placeholder: '소유자/이름' }), '개발을 맡길 때 이 저장소만 씁니다. 없으면 비워 두세요.'),
+      field('홍보 작업함', input(f, 'posts', { name: 'p-posts', type: 'url', placeholder: 'Notion 데이터베이스 주소' }), 'SNS 게시물을 올릴 데이터베이스입니다.'), shared.length > 0 && h('div', { class: 'row' }, shared.map(([url, title]) => btn(`'${title}'과 같이 쓰기`, () => { f.posts = url; keep(); paintSheet(); }, 'plain'))),
+      row && group('상태', chips('상태', f, 'status', STATE, { must: true }), "'진행중'인 프로젝트만 Duet과 뮤즈가 확인합니다."),
+      !row && h('p', { class: 'soft' }, "'새 프로젝트' 템플릿으로 작업 요청함과 기본사항이 함께 생깁니다. 1분쯤 걸립니다."),
+      h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', disabled: busy }, ui.making ? h('span', { class: 'wait' }, ui.making) : busy ? '저장하는 중' : row ? '저장' : '만들기')))];
+  },
+};
+function paintSheet() {
+  if (!open) return;
+  const at = sheet.scrollTop, focus = document.activeElement?.id, [title, ...body] = SHEETS[open.type]();
+  $('#sheet-in').replaceChildren(h('header', {}, h('h2', { id: 'sheet-title', tabIndex: -1 }, title), btn('닫기', () => sheet.close())), ...body.flat(3).filter(Boolean));
+  sheet.scrollTop = at;
+  if (focus && focus !== 'main') document.getElementById(focus)?.focus({ preventScroll: true });
+}
+sheet.addEventListener('close', () => { open = null; document.body.append(toastBox); draw(true); });
+sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });
+
+/* ========== 그리기 ========== */
+const VIEWS = { mine: viewMine, work: viewWork, posts: viewPosts, basics: viewBasics, projects: viewProjects };
+const typing = () => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) && !['checkbox'].includes(document.activeElement.type);
+let late;
+/** 글을 쓰는 중에는 다시 그리지 않고, 다 쓰면 그린다. now: 내가 누른 것이라 바로 그린다. */
+function draw(now) {
+  drawBar();
+  clearTimeout(late);
+  if (!now && typing()) { late = setTimeout(draw, 1500); return; }
+  paint();
+  if (open) paintSheet();
+}
+function drawBar() {
+  const n = turns(myTurn([...S.work.values()].filter((r) => !live.has(r.id)), [...S.posts.values()])), c = $('#count'), again = $('#again');
+  c.textContent = n;
+  c.hidden = !n;
+  again.hidden = !S.hub;
+  again.disabled = S.loading;
+  $('#when').textContent = S.loading ? '읽는 중' : S.at ? `${showTime(S.at)} 기준` : '새로고침';
+  $('#new').hidden = !running().length;
+  badge(n);
+  const p = $('#notice'), text = S.problem && (S.hub || S.problem.connect) ? S.problem.msg : '';
+  if (p.dataset.text !== text) { p.dataset.text = text; p.replaceChildren(text, ...(S.problem?.connect ? [' ', link('커넥터 열기', 'https://claude.ai/customize/connectors', '')] : [])); p.hidden = !text; }
+}
+function paint() {
+  const name = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'mine', moved = name !== view, focus = document.activeElement?.closest?.('#main') ? document.activeElement.id : '';
+  view = name;
+  for (const a of $('#tabs').children) { const on = a.getAttribute('href') === `#${name}`; if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
+  if (!S.hub) main.replaceChildren(h('section', { class: 'first' }, h('h1', {}, 'Notion 작업함을 연결해 주세요'), h('p', { class: 'soft' }, S.booting ? '저장된 연결을 찾는 중입니다.' : '프로젝트마다 작업 요청함과 기본사항이 있는 Notion을 읽어 한 화면에 모읍니다.'), !S.booting && setup(), S.problem && h('p', { class: 'warn' }, S.problem.msg)));
+  else if (!S.ready && !S.projects.length) main.replaceChildren(S.problem ? h('section', {}, h('h1', {}, 'Notion을 읽지 못했습니다'), h('p', {}, S.problem.msg), h('div', { class: 'row' }, btn('다시 읽기', () => refresh(), 'primary'))) : h('p', { class: 'soft wait' }, 'Notion을 읽는 중'));
+  else main.replaceChildren(...[VIEWS[name]()].flat().filter(Boolean));
+  if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
+  if (moved) scrollTo(0, 0);
+  if (ui.jump !== undefined) { const el = name === 'work' && document.getElementById(`stop-${ui.jump}`); delete ui.jump; el?.scrollIntoView({ block: 'start' }); }
 }
 
-/* ---------- 내 차례 ---------- */
-function asks() {
-  const out = [];
-  for (const t of data.tasks.values()) for (const list of [opens(t)]) if (list.length) out.push({ name: 'tasks', x: t, at: t.at, list, from: `${data.projects.get(t.project)?.title ?? '프로젝트'} · ${aiOf(t.ai).name}` });
-  for (const t of data.turns.values()) for (const [id, a] of Object.entries(t.answers)) { const list = opens({ actions: a.actions }); if (list.length) out.push({ name: 'turns', x: t, at: t.at, list, from: `대화 · ${aiOf(id).name}` }); }
-  return out.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+/* ---------- 설치한 데스크톱 앱 ---------- */
+let badged = -1;
+async function badge(n) {
+  if (installState !== 'inside' || badged === n) return;
+  badged = n;
+  (await use('desktop'))?.app.dock.setBadge(n ? String(n) : '').catch(() => {});
 }
-function setupMine() {
-  main.append(h('section', {}, h('h1', {}, '내 차례'), slot('none', h('p', { class: 'soft' }, '승인을 기다리는 일이 없습니다. AI가 일정, 메일, SNS 글, 개발 작업을 제안하면 여기에 모입니다.'))), slot('cards', h('div', { class: 'cards' })));
+async function desktop() {
+  const d = await use('desktop');
+  if (!d) return;
+  if (d.app?.dock) {
+    installState = 'inside';
+    const c = Object.assign(document.createElement('canvas'), { width: 256, height: 256 }), g = c.getContext('2d');
+    g.fillStyle = '#14161a'; g.beginPath(); g.roundRect(0, 0, 256, 256, 56); g.fill();
+    g.lineWidth = 18; g.lineCap = 'round';
+    for (const [color, y] of [['#f0834f', 72], ['#6ea6ff', 128], ['#4cc7b5', 184]]) { g.strokeStyle = color; g.beginPath(); g.moveTo(44, y); g.bezierCurveTo(120, y, 110, 128, 176, 128); g.stroke(); }
+    g.fillStyle = '#ffb400'; g.beginPath(); g.arc(186, 128, 34, 0, 7); g.fill();
+    d.app.dock.setIcon(c.toDataURL('image/png')).catch(() => {});
+    drawBar();
+  } else installState = await d.install?.state().catch(() => '') ?? '';
+  if (view === 'projects') draw();
 }
-function drawMine() {
-  const list = asks();
-  slots.none.hidden = list.length > 0;
-  keyed(slots.cards, list.flatMap((g) => g.list.map((a) => ({ key: a.id, ver: ver(g.x), item: { g, a } }))), ({ g, a }) => card(g.name, g.x, a, g.from));
-}
-
-/* ---------- 연결 ---------- */
-const TOOLS = [
-  { id: 'cal', name: 'Google Calendar', what: 'Gemini가 짠 일정을 등록하고, 고를 때만 내 일정을 읽습니다.', test: () => readOnly('Google Calendar', 'list_events', { startTime: local(new Date()), endTime: local(new Date(Date.now() + 864e5)), timeZone: TZ, pageSize: 1 }) },
-  { id: 'mail', name: 'Gmail', what: '메일 초안을 저장하고, 고를 때만 받은 메일 목록을 읽습니다.', test: () => readOnly('Gmail', 'search_threads', { query: 'in:inbox newer_than:1d', pageSize: 1 }) },
-  { id: 'notion', name: 'Notion', what: '결과 문서와 SNS 글을 보냅니다.', test: () => readOnly('Notion', 'notion-search', { query: '콘텐츠', page_size: 1, max_highlight_length: 0 }) },
-];
-async function test(id, run) {
-  if (ui.testing.has(id)) return;
-  ui.testing.add(id);
-  draw();
-  try { await run(); linked(id, true); } catch (e) { linked(id, false, explain(e, e?.server)); }
-  ui.testing.delete(id);
-  draw();
-}
-const testAi = (ai) => test(ai.id, () => ask(ai, [{ role: 'user', content: '연결 확인이다. "연결됐습니다"라고만 답한다.' }]));
-const testAll = async () => { for (const ai of ais().filter((a) => a.id !== 'code')) await testAi(ai); for (const t of TOOLS) await test(t.id, t.test); };
-const price = (m) => { const n = (x) => `$${+(Number(x) * 1e6).toFixed(2)}`; return m.pricing?.input ? `입력 ${n(m.pricing.input)}, 출력 ${n(m.pricing.output)} / 100만 토큰` : ''; };
-const catalog = async (query) => (await readOnly(GATE, 'list_ai_gateway_models', { query, type: 'language', limit: 40 }))?.models ?? [];
-
-function setupLinks() {
-  main.append(h('section', { class: 'head' }, h('h1', {}, '연결'), h('p', {}, 'Claude 계정에 이어 둔 커넥터를 그대로 씁니다. 이 화면은 비밀번호나 API 키를 받지 않습니다.'), h('div', { class: 'row' }, btn('모두 확인하기', testAll, 'primary'), h('small', {}, 'Muse와 Gemini에는 아주 짧은 시험 질문을 보냅니다.'))),
-    slot('guide', h('section', { class: 'guide' })), h('section', {}, h('h2', {}, 'AI'), slot('ais', h('div', { class: 'links' }))),
-    h('section', {}, h('h2', {}, '내 도구'), slot('tools', h('div', { class: 'links' }))),
-    h('section', { class: 'stack more' }, h('h2', {}, '다른 AI 더하기'), h('p', {}, 'Vercel AI Gateway에 있는 모델이면 무엇이든 팀에 넣을 수 있습니다.'), findForm(), slot('found', h('div'))),
-    h('section', { class: 'stack more' }, h('h2', {}, '보낼 곳'), 
-      dest('repo', 'GitHub 저장소', 'Claude Code로 넘길 때 미리 골라 둡니다.', '이름/저장소', (v) => (/^[\w.-]+\/[\w.-]+$/.test(v) ? v : null)),
-      dest('notion', 'Notion 콘텐츠 보관함', `SNS 글을 '${NOTION.ready}'로 올릴 데이터 소스 ID입니다. 비우면 버튼이 사라집니다.`, 'collection:// 뒤의 값', (v) => v.match(/[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}/i)?.[0] ?? null)));
-}
-function dest(name, label, hint, placeholder, read) {
-  const el = slot(name, h('input', { name, placeholder }));
-  return h('form', { class: 'stack', onsubmit: (e) => {
-    e.preventDefault();
-    const v = el.value.trim() && read(el.value.trim());
-    if (v === null) return toast('모양이 맞지 않습니다. 예시처럼 적어 주세요');
-    data.settings[name] = el.dataset.saved = v;
-    saveSettings();
-    toast('저장했습니다');
-    draw();
-  } }, h('label', { class: 'field' }, h('span', {}, label), h('small', {}, hint), h('span', { class: 'row' }, el, h('button', {}, '저장'))));
-}
-function findForm() {
-  const box = h('input', { type: 'search', placeholder: '예: gpt, grok, mistral', 'aria-label': '모델 이름' });
-  return h('form', { class: 'row', onsubmit: async (e) => {
-    e.preventDefault();
-    const q = box.value.trim();
-    if (!q) return box.focus();
-    ui.found = { wait: true };
-    draw();
-    try { ui.found = { list: (await catalog(q)).slice(0, 12) }; } catch (err) { ui.found = { err: explain(err, GATE).msg }; }
-    draw();
-  } }, box, h('button', {}, '찾기'));
-}
-function linkRow(id, name, what, run, more = [], c = {}) {
-  const l = data.settings.links?.[id], now = ui.testing.has(id);
-  return h('section', { class: 'link', ...c }, h('header', {}, h('h3', {}, name), h('span', { class: now ? '' : l?.ok ? 'good' : l ? 'problem' : '', role: 'status' }, now ? '확인하는 중' : l?.ok ? '연결됨' : l ? '연결 필요' : '아직 확인 안 함')),
-    h('p', {}, what), !now && l && !l.ok && h('p', { class: 'problem' }, l.msg), h('div', { class: 'row' }, run && btn('확인하기', run, '', { disabled: now }), more));
-}
-function drawLinks() {
-  const s = data.settings, bad = ais().filter((a) => a.via === 'vercel' && s.links?.[a.id]?.ok === false).map((a) => s.links[a.id]);
-  const fix = bad.find((b) => b.fix === 'auth') ? 'auth' : bad.find((b) => b.fix === 'pay') ? 'pay' : '';
-  slots.guide.hidden = !fix;
-  once('guide', fix + (s.team?.slug ?? ''), () => fix && [h('h2', {}, fix === 'auth' ? 'Muse와 Gemini를 켜는 방법' : 'AI Gateway 크레딧이 필요합니다'),
-    fix === 'auth' ? h('ol', {}, h('li', {}, 'Claude 설정의 커넥터에서 Vercel 연결을 끊고 다시 연결합니다. ', link('커넥터 열기', 'https://claude.ai/customize/connectors', '')),
-      h('li', {}, `Vercel 허용 화면에서 ${s.team?.name ? `'${s.team.name}' ` : ''}팀을 고르고, AI Gateway 권한이 보이면 켭니다.`), h('li', {}, '여기로 돌아와 확인하기를 누릅니다.'))
-      : h('p', {}, 'Vercel의 AI Gateway 화면에서 크레딧과 결제 수단을 확인해 주세요. ', link('AI Gateway 열기', s.team?.slug ? `https://vercel.com/${encodeURIComponent(s.team.slug)}/~/ai-gateway` : 'https://vercel.com/dashboard', '')),
-    h('p', { class: 'soft' }, 'Muse와 Gemini를 쓴 만큼 Vercel 팀에 요금이 붙습니다. 짧은 질문 한 번은 보통 1센트가 안 됩니다.')]);
-  once('ais', JSON.stringify([ais(), s.links, [...ui.testing], ui.models]), () => ais().map((ai) => (ai.id === 'code'
-    ? linkRow('claude', ai.name, '이 화면에서는 시안을 만들고, 저장소를 고치는 일은 Claude Code로 넘깁니다.', null, [link('Claude Code 열기', 'https://claude.ai/code')], paintName(ai))
-    : linkRow(ai.id, ai.name, ai.job, () => testAi(ai), ai.via === 'vercel' && [modelPick(ai), ai.custom && twice('빼기', '정말 빼기', () => { s.custom = s.custom.filter((c) => c.id !== ai.id); saveSettings(); draw(); })], paintName(ai)))));
-  once('tools', JSON.stringify([s.links, [...ui.testing]]), () => TOOLS.map((t) => linkRow(t.id, t.name, t.what, () => test(t.id, t.test))));
-  once('found', JSON.stringify([ui.found, s.custom]), () => ui.found && (ui.found.wait ? h('p', { class: 'soft' }, '찾는 중') : ui.found.err ? h('p', { class: 'problem' }, ui.found.err) : !ui.found.list.length ? h('p', { class: 'soft' }, '맞는 모델이 없습니다.')
-    : h('ul', { class: 'projects' }, ui.found.list.map((m) => h('li', { class: 'model' }, h('span', {}, h('b', {}, m.name), h('small', {}, price(m))),
-      ais().some((a) => a.model === m.id) ? h('small', {}, '넣음') : btn('넣기', () => { s.custom = [...(s.custom ?? []), { id: `x-${newId()}`, name: m.name, job: '의견과 검토', model: m.id }]; saveSettings(); draw(); }, '', { 'aria-label': `${m.name} 넣기` }))))));
-  for (const el of [slots.repo, slots.notion]) {
-    const now = s[el.name] ?? '';
-    if (el.dataset.saved !== now && document.activeElement !== el) el.value = el.dataset.saved = now;
-  }
-}
-function modelPick(ai) {
-  const list = ui.models[ai.id];
-  if (!list) return btn(ai.model.split('/').at(-1), async () => {
-    try { ui.models[ai.id] = await catalog(ai.find ?? ai.model.split('/')[0]); } catch (e) { toast(explain(e, GATE).msg); }
-    draw();
-  }, 'plain', { 'aria-label': `${ai.name} 모델 바꾸기. 지금은 ${ai.model}` });
-  const all = list.some((m) => m.id === ai.model) ? list : [{ id: ai.model, name: ai.model }, ...list];
-  return h('select', { 'aria-label': `${ai.name} 모델`, onchange: (e) => {
-    const s = data.settings, custom = s.custom?.find((c) => c.id === ai.id);
-    if (custom) custom.model = e.target.value; else s.models = { ...s.models, [ai.id]: e.target.value };
-    delete ui.models[ai.id];
-    saveSettings();
-    draw();
-  } }, all.map((m) => h('option', { value: m.id, selected: m.id === ai.model }, [m.name, price(m)].filter(Boolean).join(' · '))));
-}
-
-const SETUP = { chat: setupChat, projects: setupProjects, project: setupProject, mine: setupMine, links: setupLinks };
-const DRAW = { chat: drawChat, projects: drawProjects, project: drawProject, mine: drawMine, links: drawLinks };
 
 /* ========== 시작 ========== */
-async function open() {
-  const [d, user] = await Promise.all([use('db'), use('user')]);
-  const id = await user?.id();
-  if (!d || !id) { loaded = true; notice(window.claude?.use ? '이 화면에는 저장할 수 없습니다. 새로 열면 내용이 사라집니다.' : 'claude.ai에서 열어야 AI와 연결됩니다.'); return draw(); }
-  const root = `data/users/${id}`;
-  const late = setTimeout(() => notice('저장된 내용을 아직 불러오지 못했습니다.'), 10000);
-  const first = await d.doc(`${root}/settings`).get().catch(() => null);
-  if (first?.exists) refill(data.settings, { ...first.data(), ...data.settings });
-  base = root;
-  db = d;
-  d.doc(`${root}/settings`).onSnapshot((s) => { if (s.exists && !writing.has(path('settings'))) { refill(data.settings, s.data()); draw(); } }, lost);
-  const fresh = (name, remove) => (s) => { if (!s.metadata.fromCache) { loaded ||= name === 'projects'; clearTimeout(late); if ($('#notice').textContent.startsWith('저장된 내용을 아직')) notice(''); } take(name, s, remove); };
-  const list = (name) => d.collection(`${root}/lists/${name}`);
-  list('turns').orderBy('at', 'desc').limit(40).onSnapshot(fresh('turns'), lost);
-  list('projects').orderBy('at', 'desc').limit(60).onSnapshot(fresh('projects', true), lost);
-  list('tasks').where('open', '==', true).onSnapshot(fresh('tasks'), lost);
-  if (view.startsWith('p-')) watch(view.slice(2));
-  draw();
+async function boot() {
+  const said = memory.get('room2-set');
+  S.booting = true;
+  if (takeSettings(said)) {
+    const old = memory.get('room2-rows');
+    if (old?.hub === S.hub) { S.projects = old.projects ?? []; for (const r of old.work ?? []) S.work.set(r.id, r); for (const r of old.posts ?? []) S.posts.set(r.id, r); S.at = old.at; S.ready = S.projects.length > 0; }
+    refresh();
+  }
+  draw(true);
+  desktop();
+  const [d, user] = await Promise.all([use('db'), use('user')]), id = await user?.id?.().catch(() => null);
+  if (d && id) {
+    base = `data/users/${id}`;
+    db = d;
+    const doc = await Promise.race([d.doc(`${base}/settings`).get().catch(() => null), wait(10000)]);
+    if (doc?.exists && doc.data()?.hub !== S.hub && takeSettings(doc.data())) { memory.set('room2-set', doc.data()); S.ready = false; if (going) await going; refresh(); }
+  } else if (!S.hub && !(await use('mcp'))) S.problem = explain({ code: 'no_mcp' });
+  S.booting = false;
+  draw(true);
 }
 function begin(kept) {
-  if (kept?.ui) Object.assign(ui, kept.ui, { testing: new Set(), models: {}, found: null });
-  addEventListener('hashchange', () => { ui.edit = ''; paint(); main.focus({ preventScroll: true }); });
-  setInterval(draw, 60000);
-  paint();
-  open();
+  Object.assign(ui, memory.get('room2-ui') ?? {}, kept?.ui ?? {});
+  $('#new').addEventListener('click', () => newRequest());
+  $('#again').addEventListener('click', () => { S.guides = null; refresh(); });
+  addEventListener('hashchange', () => { draw(true); main.focus({ preventScroll: true }); });
+  const stale = (ms) => S.hub && !document.hidden && Date.now() - S.at > ms && !going;
+  document.addEventListener('visibilitychange', () => { if (stale(45000)) refresh(); });
+  setInterval(() => { if (stale(120000)) refresh(); }, 15000);
+  addEventListener('pagehide', keepNow);
+  addEventListener('beforeunload', (e) => { if (live.size) e.preventDefault(); });
+  boot();
 }
 const hot = window.claude?.hot;
-hot?.snapshot?.(() => ({ ui: { chat: ui.chat, draft: ui.draft, goal: ui.goal, pick: ui.pick, crew: ui.crew, data: ui.data, search: ui.search, edit: ui.edit, tab: ui.tab } }));
+hot?.snapshot?.(() => ({ ui: { ...uiPart(), sure: ui.sure, find: ui.find } }));
 if (hot?.ready) hot.ready(begin); else begin(hot?.data);
